@@ -3,7 +3,7 @@ import os
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import core, protocol
+from . import console, core, protocol
 from .files import record
 from .terrain import spans
 
@@ -124,4 +124,59 @@ class Player:
             self.history.append(item)
             record(self.folder / "decisions.jsonl", item, "a")
             return reply
+        raise RuntimeError("Three invalid replies")
+
+
+class SessionPlayer(Player):
+    """One Chat Completions conversation, with a fresh decision log per game."""
+
+    def __init__(self, args, folder):
+        super().__init__(args, folder)
+        self.log = folder / "messages.jsonl"
+        self.messages = []
+        self.append("system", args.rules + f"""
+同一会话连续打 {args.games} 局，可沿用自己的对局经验。地形在每局首屏给出。
+own 为己方，enemy 为可见敌军。单位按编号、类型、坐标、生命百分比显示。离开视野不代表死亡。
+legal 等号左边是单位编号，右边是动作编号，动作含义见首屏和后续更新。
+noop 不下新指令，stop 停止，move_to 前往给定坐标。每次只返回一个 JSON 对象。
+actions 按单位编号从 0 开始依次填写合法动作编号，阵亡填 0。duration 为 1 到 12 的整数，局面变化可提前交回控制。
+Rejected 表示时间未推进，请重交整组。""")
+
+    def append(self, role, content):
+        message = dict(role=role, content=content)
+        record(self.log, message, "a")
+        self.messages.append(message)
+
+    def begin(self, folder, game, previous):
+        self.folder = folder
+        self.game = game
+        self.history = []
+        self.base = {}
+        self.summary = previous
+
+    def decide(self, obs, terrain):
+        board = obs["board"]
+        text = console.screen(board, self.history, "", self.base)
+        prefix = ""
+        if not self.history:
+            prefix = self.summary + "terrain\n" + spans(terrain) + "\n"
+        self.append("user", f"{prefix}Game {self.game} t={obs['t']}\n{text}")
+        for attempt in range(3):
+            body = dict(model=self.args.model, messages=self.messages.copy())
+            body[getattr(self.args, "token_field", "max_tokens")] = self.args.max_tokens
+            raw = self.request(body)
+            self.append("assistant", raw)
+            try:
+                cmd = json.loads(raw)
+                core.choose(cmd, board["available"])
+            except (TypeError, ValueError) as exc:
+                record(self.folder / "rejected.jsonl",
+                       dict(t=obs["t"], attempt=attempt, reason=str(exc)), "a")
+                if attempt < 2:
+                    self.append("user", f"Rejected ({exc}). Time unchanged.")
+                continue
+            item = dict(**obs, command=cmd)
+            self.history.append(item)
+            record(self.folder / "decisions.jsonl", item, "a")
+            return cmd
         raise RuntimeError("Three invalid replies")

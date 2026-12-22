@@ -11,7 +11,7 @@
 | 接入方式 | 模型收到什么 | 模型怎样下令 |
 | --- | --- | --- |
 | 本地子 Agent | 用 `turn` 读取当前局面和动作菜单，`turn map` 可读地形 | 回合 ID、最长持续步数、按槽位排列的动作编号 |
-| 模型 API | 非流式 Chat Completions。系统消息给出目标和操作规则，用户消息包含地形、单位、合法动作及最近三次决策（如有） | 返回 JSON，包含 `actions`、`duration` 和局内备忘 `intra_episode_note` |
+| 模型 API | 非流式 Chat Completions。系统消息给出目标和操作规则，可选短历史或完整会话 | 返回 JSON，包含 `actions`、`duration`。短历史模式另需局内备忘 |
 
 **地图和兵种怎么换？** SC2TE 配置和环境决定单位数量、类型及动作表。换成不同种族的混编队伍，模型仍按各自的菜单下令。离线接入检查覆盖五张项目地图，以及「调虎离山」和「围魏救赵」两张外部场景。
 
@@ -93,6 +93,8 @@ Return only JSON with actions, duration and intra_episode_note (1-100 characters
 Python 3.8 及以上。安装后，检查场景、核对归档和运行单元测试只用标准库。
 
 ```sh
+git clone https://github.com/zhi102/sc2-llm-eval.git
+cd sc2-llm-eval
 python -m pip install .
 python -m unittest discover -s tests -v
 sc2-eval --help
@@ -143,6 +145,28 @@ sc2-eval turn --box runs/public map
 sc2-eval turn --box runs/public 1.0.0 3 4 6
 ```
 
+### 隔离运行本地子 Agent
+
+上面的终端命令适合手动调试。正式评测时，主控独占地图、日志和回放，玩家只能调用一个名为 `turn` 的工具。主控绑定玩家会话与当前回合，拒绝跨会话请求、重复提交和文件路径。每次有效提交消耗当前回合标识。
+
+[隔离模块](src/sc2_llm_eval/isolation.py) 依赖支持隔离动态工具的 Codex App Server。实验使用 codex-cli 0.179.0。启动时检查工具隔离、模型、指令来源和推理强度，检查失败就停止。该接口依赖宿主兑现权限设置，普通终端进程并不会因此获得沙箱。
+
+先用上面的 `subagent` 命令启动环境。等首个局面出现后，在另一个终端运行以下主控代码。请先设置 `PLAYER_MODEL`，实际对局会调用模型并产生费用。
+
+```python
+import os
+from pathlib import Path
+from sc2_llm_eval.isolation import Host, Journal, run_turn
+
+box = Path("runs/public")
+with Host() as host, Journal(Path("runs/local/messages.jsonl")) as log:
+    host.start(os.environ["PLAYER_MODEL"])
+    log("configuration", host.params)
+    run_turn(host, box, (box / "task").read_text(encoding="utf8"), log)
+```
+
+任务、工具调用、返回值和可见回复逐条写入日志，每条记录包含前一条记录的摘要。连续测试可以复用同一个 Host，每局使用新的交互目录。独立对照组应重新创建 Host。
+
 ### 模型 API
 
 通过环境变量设置 GMZZ_API_KEY、GMZZ_BASE_URL 和 GMZZ_MODEL。地址应为可信 HTTPS 服务的接口前缀，客户端会追加 /chat/completions。仅本机允许 HTTP。
@@ -152,7 +176,11 @@ sc2-eval run --spec maps/demo.sc2te.json --objective '在时限内守住基地' 
   --out runs/api --seed 1 --max-calls 50 --native-replay
 ```
 
-API 模式另要求模型返回 1–100 字符的 `intra_episode_note`，格式错误会反馈给模型，每回合最多三次请求。可用 `--prices 1 2 --budget 0.5` 指定每百万输入和输出 token 单价及估算预算，实际费用由供应商结算。
+连续对局可加 `--games 5`，种子从 `--seed` 开始逐局加一。多局默认使用 `--context session`，单局也可显式开启。该模式复用本地子 Agent 的文本局面，每局首屏附带地形。模型只返回 `actions` 和 `duration`。每次请求携带完整公开对话，包括此前的指令、拒绝反馈和上一局的胜负与步数。消息按顺序追加至 `messages.jsonl`，多局记录按局号分目录保存。
+
+整个会话共用 `--max-calls` 和 `--budget`。完整历史会增加输入费用，超过服务商上下文上限时不会自动截断。单局默认用 `--context recent`，只带最近三次决策和局内备忘。
+
+短历史模式另要求模型返回 1–100 字符的 `intra_episode_note`，格式错误会反馈给模型，每回合最多三次请求。可用 `--prices 1 2 --budget 0.5` 指定每百万输入和输出 token 单价及估算预算，实际费用由供应商结算。
 
 ## 评测边界
 

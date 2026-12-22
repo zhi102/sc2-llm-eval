@@ -31,6 +31,10 @@ def parser():
         if name == "subagent":
             a.add_argument("--box", type=Path, required=True)
             continue
+        a.add_argument("--games", type=int, choices=range(1, 6), default=1,
+                         help="Consecutive games using seeds seed, seed+1, ...; calls and budget shared")
+        a.add_argument("--context", choices=("recent", "session"),
+                         help="Recent decisions or full public conversation (default for multiple games)")
         a.add_argument("--model", default=os.getenv("GMZZ_MODEL"))
         a.add_argument("--base-url", default=os.getenv("GMZZ_BASE_URL"))
         a.add_argument("--max-calls", type=int, default=50)
@@ -58,6 +62,11 @@ def live(a, spec):
         if a.out == a.box or a.out in a.box.parents or a.box in a.out.parents or a.box.exists():
             raise ValueError("Use separate new public and private directories")
     else:
+        a.context = a.context or ("session" if a.games > 1 else "recent")
+        if a.seed + a.games > 2**31:
+            raise ValueError("Game seed outside [0, 2**31)")
+        if a.games > 1 and a.context != "session":
+            raise ValueError("Multiple games require --context session")
         if not a.model or not a.base_url:
             raise ValueError("Provide a model and base URL")
         client.endpoint(a.base_url)
@@ -81,6 +90,7 @@ def live(a, spec):
     record(
         a.out / "config.json",
         dict(
+            **({} if local else dict(games=a.games, context=a.context)),
             scenario=spec["stem"],
             mode=a.mode,
             seed=a.seed,
@@ -91,8 +101,12 @@ def live(a, spec):
     )
     if local:
         a.box.mkdir(parents=True, mode=0o700)
+        task = console.task_text(spec, 1, a.objective or spec.get("public_objective"))
+        console.publish(a.box / "task", task.encode("utf8"), exclusive=True)
         console.show(a.box, "waiting", "Waiting for initial state")
         player = console.LocalPlayer(a.box, a.out, 1, a.rules)
+    elif a.context == "session":
+        return run_session(a, spec, run)
     else:
         player = client.Player(a, a.out)
     try:
@@ -104,6 +118,29 @@ def live(a, spec):
     if local:
         console.show(a.box, "end", f"{result['outcome']} t={result['steps']}")
     return result
+
+
+def run_session(a, spec, run):
+    root = a.out
+    player = client.SessionPlayer(a, root)
+    results = []
+    previous = ""
+    try:
+        for game in range(1, a.games + 1):
+            folder = root if a.games == 1 else root / str(game)
+            if a.games > 1:
+                folder.mkdir()
+            current = argparse.Namespace(**vars(a))
+            current.seed += game - 1
+            current.out = folder
+            player.begin(folder, game, previous)
+            result = run(current, spec, player)
+            results.append(result)
+            previous = f"Game {game} {result['outcome']} t={result['steps']}.\n"
+        return results[0] if a.games == 1 else results
+    finally:
+        record(root / "usage.json", dict(calls=player.calls, reported_tokens=player.usage,
+               estimated_cost=player.spent if a.prices else None))
 
 
 def main():

@@ -107,6 +107,34 @@ class Tests(unittest.TestCase):
         self.assertEqual(player.request.call_count, 2)
         self.assertNotIn("private", str(player.request.call_args_list))
 
+    def test_api_session(self):
+        from sc2_llm_eval import cli
+
+        args = SimpleNamespace(rules="demo", model="fixture", max_tokens=128, games=2,
+                               seed=7, out=self.root, prices=None)
+        cmd = dict(actions=[1], duration=1)
+        seen = []
+
+        def play(current, spec, player):
+            seen.append(current.seed)
+            self.assertFalse(player.history)
+            self.assertEqual(player.decide(dict(t=0, board=board()), ["01"]), cmd)
+            return dict(outcome="failure", steps=3, private="private")
+
+        with unittest.mock.patch.object(client.SessionPlayer, "request",
+                side_effect=["{}", json.dumps(cmd), json.dumps(cmd)]) as request:
+            cli.run_session(args, scenario(), play)
+        self.assertEqual(seen, [7, 8])
+        messages = request.call_args.args[0]["messages"]
+        self.assertIn("Rejected", messages[3]["content"])
+        self.assertIn("Game 1 failure", messages[-1]["content"])
+        self.assertIn(console.screen(board(), [], "", {}), messages[-1]["content"])
+        self.assertNotIn("private", str(messages))
+        lines = (self.root / "messages.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in lines[:-1]], messages)
+        for game in ("1", "2"):
+            self.assertTrue((self.root / game / "decisions.jsonl").exists())
+
     def test_event_interrupt(self):
         env = Mock(n_agents=1, map_x=12, map_y=8, max_distance_x=12, max_distance_y=8, _step_mul=8)
         env.spec.env = scenario()["env"]

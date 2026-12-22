@@ -61,6 +61,8 @@ def turn(box, tag, numbers, wait=10):
     def current():
         return json.loads((box / "screen").read_text())
 
+    if tag == "task" and not numbers:
+        return (box / "task").read_text(encoding="utf8")
     s = current()
     if tag == "map" and not numbers:
         return (box / "terrain").read_text()
@@ -126,3 +128,28 @@ class LocalPlayer:
                 print(protocol.compact(item), file=log)
             show(self.box, "waiting", "Waiting for next observation.")
             return cmd
+
+
+def task_text(spec, games, objective):
+    """Local task v1. Slot counts and public rules only. No paths, score or map identifiers."""
+    env = spec["env"]
+    slots = spec["sizes"]["n_agents"]
+    if not objective:
+        raise ValueError("A public objective is required")
+    mechanics = ""
+    if {"depot_lower", "depot_raise"} <= set(env.get("ability_actions", [])):
+        mechanics = "补给站降下后地面单位可通过，升起时阻挡双方地面单位。\n"
+    return (
+        f"你是星际争霸 II 的一名玩家。目标是{objective.rstrip('。')}。\n"
+        f"同一会话连续打 {games} 局。每局最多 {env['limit']} 步，每步 {env.get('step_mul', 8)} 游戏帧。可沿用自己的对局经验。\n"
+        "只用指定的 turn 工具。空参数读取局面，参数 map 查看静态地形，不推进时间。\n"
+        "横坐标向右增大，纵坐标向上增大。地形每行按 y 范围和可通行的 x 区间列出。\n"
+        "own 为己方，enemy 为当前可见敌军。单位按编号、类型、坐标、生命百分比显示。离开视野不代表死亡。\n"
+        "legal 按单位列出可选动作。等号左边是单位编号，右边是动作编号。动作含义见首屏和后续更新。\n"
+        "noop 不下新指令，stop 停止，move_to 前往给定坐标，attack_unit_N 指定敌军，attack_move_group_N 为攻击移动。\n"
+        + mechanics
+        + f"在工具命令后依次加回合标识、持续步数（1 到 12）、按单位编号从 0 开始排列的 {slots} 个动作编号。阵亡填 0。\n"
+        "回合标识为局号.步号.重试次数。每次只提交一次，局面变化可提前交回控制。读到新局面后再决定下一步。\n"
+        "waiting 或 Submitted 时只重新读取。Rejected 时游戏时间不变，按新标识重交整组。end 时结束。\n"
+        "不得批量下令、用程序做决策、查看其他文件、访问网络或获取外部提示。"
+    )

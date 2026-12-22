@@ -1,0 +1,238 @@
+"""Optional Codex app-server host. Only the turn tool is exposed to the player."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from . import console
+
+tool = dict(
+    type="function",
+    name="turn",
+    description="读取局面传空字符串，查地形传 map，下令传回合标识、持续步数和动作编号，空格分隔。",
+    inputSchema={
+        "type": "object",
+        "properties": {"line": {"type": "string"}},
+        "required": ["line"],
+        "additionalProperties": False,
+    },
+)
+
+
+class Host:
+    def __init__(self):
+        self.workspace = tempfile.TemporaryDirectory(prefix="sc2-player-")
+        empty = Path(self.workspace.name)
+        self.p = subprocess.Popen(
+            ["codex", "app-server"],
+            cwd=empty,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.i = 0
+        try:
+            self.call(
+                "initialize",
+                dict(
+                    clientInfo=dict(name="battle_console", title="Battle", version="1.0"),
+                    capabilities=dict(experimentalApi=True),
+                ),
+            )
+            self.send(dict(method="initialized"))
+        except BaseException:
+            self.close()
+            raise
+
+    def send(self, o):
+        print(json.dumps(o), file=self.p.stdin, flush=True)
+
+    def read(self):
+        return json.loads(self.p.stdout.readline())
+
+    def call(self, method, params):
+        self.i += 1
+        self.send(dict(id=self.i, method=method, params=params))
+        while True:
+            r = self.read()
+            if "id" in r and "method" in r:
+                raise RuntimeError("Unexpected host request")
+            if r.get("id") == self.i and "method" not in r:
+                if "error" in r:
+                    raise RuntimeError(r["error"])
+                return r["result"]
+
+    def start(self, model):
+        self.params = dict(
+            config={"model_reasoning_effort": "medium"},
+            baseInstructions="你是一个游戏玩家。",
+            developerInstructions="只用 turn 工具，每次读完局面再决定下一步。",
+            model=model,
+            ephemeral=True,
+            isolatedDynamicTools=True,
+            dynamicTools=[tool],
+            environments=[],
+            cwd=self.workspace.name,
+            allowProviderModelFallback=False,
+        )
+        r = self.call("thread/start", self.params)
+        if not (
+            r.get("isolatedDynamicTools") is True
+            and r["model"] == model
+            and not r["instructionSources"]
+            and r["reasoningEffort"] == "medium"
+        ):
+            raise RuntimeError("Host did not apply isolation or model settings")
+        self.tid = r["thread"]["id"]
+        return r
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+        for stream in (self.p.stdin, self.p.stdout):
+            if stream:
+                stream.close()
+        self.workspace.cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Gate:
+    def __init__(self, box, thread, turn):
+        self.box = box
+        self.thread = thread
+        self.turn = turn
+        self.seen = set()
+        self.active = None
+        self.done = False
+
+    def invoke(self, p):
+        if (
+            not isinstance(p, dict)
+            or self.done
+            or p.get("threadId") != self.thread
+            or p.get("turnId") != self.turn
+            or p.get("tool") != "turn"
+            or p.get("namespace") is not None
+        ):
+            raise PermissionError
+        key = p.get("callId")
+        if not isinstance(key, str) or not key or key in self.seen:
+            raise PermissionError
+        self.seen.add(key)
+        args = p.get("arguments")
+        if not isinstance(args, dict) or set(args) != {"line"}:
+            raise ValueError
+        s = args["line"]
+        if not isinstance(s, str) or len(s) > 512:
+            raise ValueError
+        tag = None
+        nums = []
+        if s == "map":
+            if not self.active:
+                raise ValueError
+            return console.turn(self.box, "map", [])
+        if s:
+            if not re.fullmatch(r"[1-9][0-9]*\.[0-9]{1,5}\.[0-9]{1,4}(?: [0-9]{1,5}){2,100}", s):
+                raise ValueError
+            tag, *values = s.split()
+            if self.active != tag:
+                raise ValueError
+            self.active = None
+            nums = list(map(int, values))
+        answer = console.turn(self.box, tag, nums, wait=25)
+        ident = answer.split(" ", 1)[0]
+        if ident == "end":
+            self.done = True
+        self.active = ident if re.fullmatch(r"[1-9][0-9]*\.\d+\.\d+", ident) else None
+        return answer
+
+
+class Journal:
+    def __init__(self, path):
+        self.f = path.open("x", encoding="utf8")
+        self.prev = "0" * 64
+        self.n = 0
+
+    def __call__(self, kind, content):
+        event = dict(seq=self.n, kind=kind, body=content, ns=time.time_ns(), previous=self.prev)
+        self.prev = hashlib.sha256(
+            json.dumps(event, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+        print(
+            json.dumps(dict(event, sha256=self.prev), ensure_ascii=False), file=self.f, flush=True
+        )
+        os.fsync(self.f.fileno())
+        self.n += 1
+
+    def close(self):
+        self.f.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def run_turn(host, box, prompt, log):
+    """Broker a single task until the environment publishes end and the host completes."""
+    request = dict(
+        threadId=host.tid, input=[dict(type="text", text=prompt)], effort="medium", environments=[]
+    )
+    log("task", request)
+    tid = host.call("turn/start", request)["turn"]["id"]
+    gate = Gate(box, host.tid, tid)
+    while True:
+        msg = host.read()
+        method = msg.get("method")
+        p = msg.get("params", {})
+        if method == "item/tool/call":
+            log("call", p)
+            try:
+                ans = gate.invoke(p)
+            except ValueError:
+                ans = "Rejected. Read the current turn again with an empty string."
+            except PermissionError:
+                if not gate.done:
+                    raise
+                ans = "end"
+            result = dict(success=True, contentItems=[dict(type="inputText", text=ans)])
+            log("result", result)
+            host.send(dict(id=msg["id"], result=result))
+        elif "id" in msg and method:
+            raise RuntimeError("unexpected host permission request " + method)
+        elif method == "item/completed":
+            obj = p["item"]
+            if obj["type"] == "agentMessage":
+                log("assistant", obj)
+            elif obj["type"] in (
+                "commandExecution",
+                "fileChange",
+                "mcpToolCall",
+                "webSearch",
+                "collabAgentToolCall",
+            ):
+                raise RuntimeError("Unexpected capability")
+        elif method == "turn/completed" and p["turn"]["id"] == tid:
+            log("completed", dict(status=p["turn"]["status"], done=gate.done))
+            if not gate.done or p["turn"]["status"] != "completed":
+                raise RuntimeError(str(p["turn"].get("error"))[:220] + " ended early")
+            break
+        elif method == "error":
+            raise RuntimeError("Player host reported an error")
