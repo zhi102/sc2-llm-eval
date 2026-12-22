@@ -102,7 +102,11 @@ class Player:
                 dict(role="user", content=spans(terrain) + "\n" + protocol.compact(public)),
             ]
             raw = self.request(
-                dict(model=self.args.model, messages=messages, max_tokens=self.args.max_tokens)
+                {
+                    "model": self.args.model,
+                    "messages": messages,
+                    getattr(self.args, "token_field", "max_tokens"): self.args.max_tokens,
+                }
             )
             try:
                 reply = json.loads(raw)

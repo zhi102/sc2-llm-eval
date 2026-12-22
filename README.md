@@ -137,6 +137,8 @@ sc2-eval subagent --spec maps/demo.sc2te.json --objective '在时限内守住基
   --out runs/local --box runs/public --native-replay
 ```
 
+加上 `--games 3 --seed 10 --seed-step 13`，同一玩家将依次使用种子 10、23、36。三局共用一个交互目录，私有记录分别写入 `runs/local/1` 至 `runs/local/3`。加 `--print-task` 可以在离线状态下预览开场任务，不会创建目录。实际运行会保存任务原文与 SHA-256。可选的 `--briefing` 会额外显示在每局首屏，请只填写公开规则。
+
 玩家端通过另一个终端读取当前局面和地形。提交时依次填当前回合 ID、持续步数和每个槽位的合法动作编号。最后一行是两个单位的示例。
 
 ```sh
@@ -165,7 +167,7 @@ with Host() as host, Journal(Path("runs/local/messages.jsonl")) as log:
     run_turn(host, box, (box / "task").read_text(encoding="utf8"), log)
 ```
 
-任务、工具调用、返回值和可见回复逐条写入日志，每条记录包含前一条记录的摘要。连续测试可以复用同一个 Host，每局使用新的交互目录。独立对照组应重新创建 Host。
+任务、工具调用、返回值和可见回复逐条写入日志，每条记录包含前一条记录的摘要。跨地图连续测试可以复用同一个 Host，每次启动 subagent 使用新的交互目录。独立对照组应重新创建 Host。
 
 ### 模型 API
 
@@ -176,7 +178,9 @@ sc2-eval run --spec maps/demo.sc2te.json --objective '在时限内守住基地' 
   --out runs/api --seed 1 --max-calls 50 --native-replay
 ```
 
-连续对局可加 `--games 5`，种子从 `--seed` 开始逐局加一。多局默认使用 `--context session`，单局也可显式开启。该模式复用本地子 Agent 的文本局面，每局首屏附带地形。模型只返回 `actions` 和 `duration`。每次请求携带完整公开对话，包括此前的指令、拒绝反馈和上一局的胜负与步数。消息按顺序追加至 `messages.jsonl`，多局记录按局号分目录保存。
+`--prior experience.txt` 可传入最多 500 字的公开经验。`--token-field max_completion_tokens` 可切换模型的输出预算字段。指定 `--probe runs/old-game` 可读取单局目录中首个公开局面和地形，实际调用一次模型检查返回格式，不启动游戏。
+
+连续对局可加 `--games 5`，种子从 `--seed` 开始默认逐局加一，也可用 `--seed-step` 指定增量。多局默认使用 `--context session`，单局也可显式开启。该模式复用本地子 Agent 的文本局面，每局首屏附带地形。模型只返回 `actions` 和 `duration`。每次请求携带完整公开对话，包括此前的指令、拒绝反馈和上一局的胜负与步数。消息按顺序追加至 `messages.jsonl`，多局记录按局号分目录保存。
 
 整个会话共用 `--max-calls` 和 `--budget`。完整历史会增加输入费用，超过服务商上下文上限时不会自动截断。单局默认用 `--context recent`，只带最近三次决策和局内备忘。
 

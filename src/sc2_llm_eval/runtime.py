@@ -3,7 +3,7 @@
 import json
 
 from .core import choose
-from .files import record
+from .files import digest, record
 from .observation import interrupts, project
 
 
@@ -70,7 +70,13 @@ def run(args, spec, player):
         details = score(archive, spec, args.out / "decisions.jsonl")
         if details["steps"] != steps or details["success"] != bool(result["battle_won"]):
             raise ValueError("Archive and engine disagree")
-        record(args.out / "result.json", {**details, **replay})
+        record(
+            args.out / "terrain.json",
+            ["".join("1" if c else "0" for c in row) for row in env.pathing_grid.T],
+        )
+        record(
+            args.out / "result.json", {**details, **replay, "sha256": digest(archive.read_bytes())}
+        )
         return details
     finally:
         env.close()

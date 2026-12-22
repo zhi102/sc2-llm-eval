@@ -110,7 +110,7 @@ class Tests(unittest.TestCase):
     def test_api_session(self):
         from sc2_llm_eval import cli
 
-        args = SimpleNamespace(rules="demo", model="fixture", max_tokens=128, games=2,
+        args = SimpleNamespace(mode="run", seed_step=1, rules="demo", model="fixture", max_tokens=128, games=2,
                                seed=7, out=self.root, prices=None)
         cmd = dict(actions=[1], duration=1)
         seen = []

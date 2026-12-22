@@ -9,7 +9,7 @@ from zipfile import BadZipFile
 
 from . import client, console
 from .audit import score
-from .files import external, record, rules, summary
+from .files import digest, external, record, rules, summary
 
 
 def parser():
@@ -28,13 +28,25 @@ def parser():
         a.add_argument("--seed", type=int, default=1)
         a.add_argument("--native-replay", action="store_true")
         a.add_argument("--objective")
+        a.add_argument("--games", type=int, choices=range(1, 6), default=1)
+        a.add_argument("--seed-step", type=int, default=1)
         if name == "subagent":
+            a.add_argument("--print-task", action="store_true")
+            a.add_argument("--briefing", default="", help="Additional public first-screen text")
             a.add_argument("--box", type=Path, required=True)
             continue
-        a.add_argument("--games", type=int, choices=range(1, 6), default=1,
-                         help="Consecutive games using seeds seed, seed+1, ...; calls and budget shared")
-        a.add_argument("--context", choices=("recent", "session"),
-                         help="Recent decisions or full public conversation (default for multiple games)")
+        a.add_argument(
+            "--context",
+            choices=("recent", "session"),
+            help="Recent decisions or full public conversation (default for multiple games)",
+        )
+        a.add_argument("--prior", type=Path, help="Public experience text for the API player")
+        a.add_argument(
+            "--token-field", choices=("max_tokens", "max_completion_tokens"), default="max_tokens"
+        )
+        a.add_argument(
+            "--probe", type=Path, help="Send one request using a recorded public game directory"
+        )
         a.add_argument("--model", default=os.getenv("GMZZ_MODEL"))
         a.add_argument("--base-url", default=os.getenv("GMZZ_BASE_URL"))
         a.add_argument("--max-calls", type=int, default=50)
@@ -52,7 +64,7 @@ def parser():
 def live(a, spec):
     from .runtime import run
 
-    if not 0 <= a.seed < 2**31:
+    if a.seed_step < 1 or not 0 <= a.seed <= a.seed + (a.games - 1) * a.seed_step < 2**31:
         raise ValueError("Invalid seed")
     a.rules = rules(spec, a.objective)
     a.out = a.out.resolve()
@@ -62,9 +74,16 @@ def live(a, spec):
         if a.out == a.box or a.out in a.box.parents or a.box in a.out.parents or a.box.exists():
             raise ValueError("Use separate new public and private directories")
     else:
+        if a.prior:
+            prior = a.prior.read_text(encoding="utf8").strip()
+            if len(prior) > 500:
+                raise ValueError("Prior exceeds 500 characters")
+            a.rules += "\nprior_experience\n" + prior
+        if a.probe:
+            if a.games != 1 or a.native_replay or a.context == "session":
+                raise ValueError("Use --probe with one recent-context API request only")
+            a.max_calls = 1
         a.context = a.context or ("session" if a.games > 1 else "recent")
-        if a.seed + a.games > 2**31:
-            raise ValueError("Game seed outside [0, 2**31)")
         if a.games > 1 and a.context != "session":
             raise ValueError("Multiple games require --context session")
         if not a.model or not a.base_url:
@@ -84,13 +103,18 @@ def live(a, spec):
             not math.isfinite(a.budget) or a.budget <= 0 or not a.prices or not sum(a.prices)
         ):
             raise ValueError("Supply valid --budget and --prices")
-    if not os.environ.get("SC2PATH") or not Path(os.environ["SC2PATH"]).is_dir():
+    if not getattr(a, "probe", None) and (
+        not os.getenv("SC2PATH") or not Path(os.environ["SC2PATH"]).is_dir()
+    ):
         raise ValueError("Set SC2PATH before starting a live game")
     a.out.mkdir(parents=True, mode=0o700)
     record(
         a.out / "config.json",
         dict(
-            **({} if local else dict(games=a.games, context=a.context)),
+            games=a.games,
+            seed_step=a.seed_step,
+            context=getattr(a, "context", None),
+            briefing=getattr(a, "briefing", None),
             scenario=spec["stem"],
             mode=a.mode,
             seed=a.seed,
@@ -101,28 +125,33 @@ def live(a, spec):
     )
     if local:
         a.box.mkdir(parents=True, mode=0o700)
-        task = console.task_text(spec, 1, a.objective or spec.get("public_objective"))
-        console.publish(a.box / "task", task.encode("utf8"), exclusive=True)
-        console.show(a.box, "waiting", "Waiting for initial state")
-        player = console.LocalPlayer(a.box, a.out, 1, a.rules)
-    elif a.context == "session":
-        return run_session(a, spec, run)
-    else:
+        payload = task(a, spec).encode("utf8")
+        (a.out / "task.txt").write_bytes(payload)
+        record(a.out / "task.json", dict(version="local-v1", sha256=digest(payload)))
+        console.publish(a.box / "task", payload, exclusive=True)
+        console.show(a.box, "waiting", "Waiting for first observation.")
+    elif a.context == "recent":
         player = client.Player(a, a.out)
-    try:
-        result = run(a, spec, player)
-    except BaseException:
-        if local:
-            console.show(a.box, "closed", "Session interrupted")
-        raise
-    if local:
-        console.show(a.box, "end", f"{result['outcome']} t={result['steps']}")
-    return result
+        try:
+            if a.probe:
+                with (a.probe / "decisions.jsonl").open() as log:
+                    first = json.loads(next(log, "{}"))
+                terrain = json.loads((a.probe / "terrain.json").read_text())
+                return player.decide(dict(t=first["t"], board=first["board"]), terrain)
+            return run(a, spec, player)
+        finally:
+            usage(a, player)
+    return run_session(a, spec, run)
+
+
+def task(a, spec):
+    return console.task_text(spec, a.games, a.objective or spec.get("public_objective"))
 
 
 def run_session(a, spec, run):
     root = a.out
-    player = client.SessionPlayer(a, root)
+    local = a.mode == "subagent"
+    player = None if local else client.SessionPlayer(a, root)
     results = []
     previous = ""
     try:
@@ -131,16 +160,37 @@ def run_session(a, spec, run):
             if a.games > 1:
                 folder.mkdir()
             current = argparse.Namespace(**vars(a))
-            current.seed += game - 1
+            current.seed += (game - 1) * a.seed_step
             current.out = folder
-            player.begin(folder, game, previous)
+            if local:
+                player = console.LocalPlayer(a.box, folder, game, previous + a.briefing)
+            else:
+                player.begin(folder, game, previous)
             result = run(current, spec, player)
             results.append(result)
-            previous = f"Game {game} {result['outcome']} t={result['steps']}.\n"
+            line = f"Game {game} {result['outcome']} t={result['steps']}."
+            previous = previous + line + " " if local else line + "\n"
+        if local:
+            console.show(a.box, "end", previous)
         return results[0] if a.games == 1 else results
+    except BaseException:
+        if local:
+            console.show(a.box, "closed", "Session interrupted.")
+        raise
     finally:
-        record(root / "usage.json", dict(calls=player.calls, reported_tokens=player.usage,
-               estimated_cost=player.spent if a.prices else None))
+        if not local:
+            usage(a, player)
+
+
+def usage(a, player):
+    record(
+        a.out / "usage.json",
+        dict(
+            calls=player.calls,
+            reported_tokens=player.usage,
+            estimated_cost=player.spent if a.prices else None,
+        ),
+    )
 
 
 def main():
@@ -151,6 +201,9 @@ def main():
             print(console.turn(a.box, a.tag, a.numbers))
             return
         spec, _ = external(a.spec)
+        if getattr(a, "print_task", False):
+            print(task(a, spec))
+            return
         result = summary(spec)
         if a.mode == "score":
             result = score(a.archive, spec, a.log)
