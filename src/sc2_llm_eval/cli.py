@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from zipfile import BadZipFile
 
-from . import client, console, prompts
+from . import client, console, prompts, schedule
 from .audit import score
 from .files import digest, external, record, summary
 
@@ -17,7 +17,12 @@ def parser():
     sub = p.add_subparsers(dest="mode", required=True)
     for name in ("check", "score", "run", "subagent"):
         a = sub.add_parser(name)
-        a.add_argument("--spec", type=Path, required=True)
+        source = a.add_mutually_exclusive_group(required=True)
+        source.add_argument("--spec", type=Path, help="One SC2TE scenario")
+        if name != "score":
+            source.add_argument(
+                "--schedule", type=Path, help="Ordered JSON list of levels and seeds"
+            )
         if name == "check":
             continue
         if name == "score":
@@ -28,11 +33,13 @@ def parser():
         a.add_argument(
             "--print-task", action="store_true", help="Print player instructions offline"
         )
-        a.add_argument("--seed", type=int, default=1)
+        a.add_argument("--seed", type=int, help="First game seed with --spec (default 1)")
         a.add_argument("--native-replay", action="store_true")
         a.add_argument("--objective")
-        a.add_argument("--games", type=int, choices=range(1, 6), default=1)
-        a.add_argument("--seed-step", type=int, default=1)
+        a.add_argument(
+            "--games", type=int, choices=range(1, 6), help="Game count with --spec (default 1)"
+        )
+        a.add_argument("--seed-step", type=int, help="Seed increment with --spec (default 1)")
         if name == "subagent":
             a.add_argument("--briefing", default="", help="Additional public first-screen text")
             a.add_argument("--box", type=Path, help="New public directory for live games")
@@ -63,11 +70,28 @@ def parser():
     return p
 
 
-def live(a, spec):
+def prepare_schedule(a):
+    for field in ("seed", "seed_step", "games", "objective", "probe"):
+        if getattr(a, field, None) is not None:
+            raise ValueError(f"--schedule cannot be combined with --{field.replace('_', '-')}")
+    if getattr(a, "context", None) == "recent":
+        raise ValueError("--schedule requires --context session")
+    plan = schedule.load(a.schedule)
+    a.games = len(plan)
+    if a.mode == "run":
+        a.context = "session"
+    return plan
+
+
+def live(a, spec, plan=None):
     from .runtime import run
 
-    if a.seed_step < 1 or not 0 <= a.seed <= a.seed + (a.games - 1) * a.seed_step < 2**31:
-        raise ValueError("Invalid seed")
+    if plan is None:
+        a.games = a.games or 1
+        a.seed = 1 if a.seed is None else a.seed
+        a.seed_step = 1 if a.seed_step is None else a.seed_step
+        if a.seed_step < 1 or not 0 <= a.seed <= a.seed + (a.games - 1) * a.seed_step < 2**31:
+            raise ValueError("Invalid seed")
     a.rules = task(a, spec)
     if not a.out:
         raise ValueError("Set --out for a live game or probe")
@@ -107,22 +131,25 @@ def live(a, spec):
     ):
         raise ValueError("Set SC2PATH before starting a live game")
     a.out.mkdir(parents=True, mode=0o700)
-    record(
-        a.out / "config.json",
-        dict(
-            games=a.games,
-            seed_step=a.seed_step,
-            context=getattr(a, "context", None),
-            briefing=getattr(a, "briefing", None),
-            scenario=spec["stem"],
-            mode=a.mode,
-            seed=a.seed,
-            objective=a.objective or spec.get("public_objective"),
-            prompt_version=prompts.VERSION,
-            model=getattr(a, "model", None),
-            native_replay=a.native_replay,
-        ),
+    config = dict(
+        games=a.games,
+        context=getattr(a, "context", None),
+        briefing=getattr(a, "briefing", None),
+        mode=a.mode,
+        prompt_version=prompts.VERSION,
+        model=getattr(a, "model", None),
+        native_replay=a.native_replay,
     )
+    if plan is None:
+        config.update(
+            seed=a.seed,
+            seed_step=a.seed_step,
+            scenario=spec["stem"],
+            objective=a.objective or spec.get("public_objective"),
+        )
+    else:
+        config["schedule"] = schedule.describe(plan)
+    record(a.out / "config.json", config)
     payload = a.rules.encode("utf8")
     (a.out / "task.txt").write_bytes(payload)
     record(a.out / "task.json", dict(version=prompts.VERSION, sha256=digest(payload)))
@@ -141,26 +168,27 @@ def live(a, spec):
             return run(a, spec, player)
         finally:
             usage(a, player)
-    return run_session(a, spec, run)
+    return run_session(a, spec, run, plan)
 
 
 def context(a):
-    value = a.context or ("session" if a.games > 1 else "recent")
-    if a.games > 1 and value != "session":
+    multiple = (a.games or 1) > 1
+    value = a.context or ("session" if multiple else "recent")
+    if multiple and value != "session":
         raise ValueError("Multiple games require --context session")
     return value
 
 
 def task(a, spec):
     if a.mode == "subagent":
-        return prompts.task_text(spec, a.games, a.objective)
+        return prompts.task_text(spec, a.games or 1, a.objective)
     prior = a.prior.read_text(encoding="utf8").strip() if a.prior else ""
     if len(prior) > 500:
         raise ValueError("Prior exceeds 500 characters")
-    return prompts.api_task(spec, a.games, a.objective, context(a), prior)
+    return prompts.api_task(spec, a.games or 1, a.objective, context(a), prior)
 
 
-def run_session(a, spec, run):
+def run_session(a, spec, run, plan=None):
     root = a.out
     local = a.mode == "subagent"
     player = None if local else client.SessionPlayer(a, root)
@@ -168,23 +196,34 @@ def run_session(a, spec, run):
     previous = ""
     try:
         for game in range(1, a.games + 1):
-            folder = root if a.games == 1 else root / str(game)
-            if a.games > 1:
-                folder.mkdir()
+            folder = root if a.games == 1 and plan is None else root / str(game)
             current = argparse.Namespace(**vars(a))
-            current.seed += (game - 1) * a.seed_step
             current.out = folder
-            if local:
-                player = console.LocalPlayer(a.box, folder, game, previous + a.briefing)
+            current_spec = spec
+            intro = previous
+            if plan is None:
+                current.seed += (game - 1) * a.seed_step
             else:
-                player.begin(folder, game, previous)
-            result = run(current, spec, player)
+                entry = plan[game - 1]
+                entry.verify()
+                current_spec = entry.spec
+                current.spec = entry.path
+                current.seed = entry.seed
+                current.objective = entry.objective
+                intro += prompts.briefing(current_spec, entry.objective, game, local)
+            if folder != root:
+                folder.mkdir()
+            if local:
+                player = console.LocalPlayer(a.box, folder, game, intro + a.briefing)
+            else:
+                player.begin(folder, game, intro)
+            result = run(current, current_spec, player)
             results.append(result)
             line = f"Game {game} {result['outcome']} t={result['steps']}."
             previous = previous + line + " " if local else line + "\n"
         if local:
             console.show(a.box, "end", previous)
-        return results[0] if a.games == 1 else results
+        return results[0] if a.games == 1 and plan is None else results
     except BaseException:
         if local:
             console.show(a.box, "closed", "Session interrupted.")
@@ -212,15 +251,28 @@ def main():
         if a.mode == "turn":
             print(console.turn(a.box, a.tag, console.parse_orders(a.orders)))
             return
-        spec, _ = external(a.spec)
+        plan = None
+        if getattr(a, "schedule", None):
+            if a.mode == "check":
+                print(
+                    json.dumps(
+                        schedule.describe(schedule.load(a.schedule)), ensure_ascii=False, indent=2
+                    )
+                )
+                return
+            plan = prepare_schedule(a)
+            spec = None
+        else:
+            spec, _ = external(a.spec)
         if getattr(a, "print_task", False):
             print(task(a, spec))
             return
-        result = summary(spec)
         if a.mode == "score":
             result = score(a.archive, spec, a.log)
-        elif a.mode != "check":
-            result = live(a, spec)
+        elif a.mode == "check":
+            result = summary(spec)
+        else:
+            result = live(a, spec, plan)
         print(json.dumps(result, ensure_ascii=False))
     except (ValueError, KeyError, OSError, RuntimeError, ImportError, BadZipFile) as exc:
         p.error(str(exc))

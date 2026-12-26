@@ -8,7 +8,7 @@
 - **模型思考时，对局暂停。** 框架等到整组指令合法后才调用 `env.step()`。模型多想十秒，游戏里的敌军也不会多走一步。网络超时、模型费用和实际等待时间仍然存在。
 - **关卡决定胜负。** 你提供地图和配套配置。模型从环境获得公开目标、静态地形、己方合并视野和当前可选动作。环境负责执行和判定，框架保存逐步记录供复核。
 
-[看一轮实战](#一轮决策) · [读地图](#地图怎么读) · [看完整提示](#模型的开场提示) · [接入自己的关卡](#接入新关卡) · [接模型](#启动对局) · [复核结果](#复核结果)
+[看一轮实战](#一轮决策) · [读地图](#地图怎么读) · [看完整提示](#模型的开场提示) · [接入自己的关卡](#接入新关卡) · [接模型](#启动对局) · [安排连打顺序和种子](#连打多局和多关卡) · [复核结果](#复核结果)
 
 ## 选哪种接入方式
 
@@ -342,7 +342,7 @@ sc2-eval run --spec "$SPEC" --objective "$OBJECTIVE" --probe runs/api --out runs
 
 ### 子 Agent 或手动调试
 
-终端 A 启动游戏。`--out` 用于私有记录，`--box` 用于公开交互。两个路径都要尚不存在，且不能互相包含。主控会等待玩家，单独运行这条命令不会启动模型。
+终端 A 启动游戏。`--out` 用于私有记录，`--box` 用于公开交互。两个路径都要尚不存在，且不能互相包含。`--briefing` 可在每局首屏附加同一段公开说明。主控会等待玩家，单独运行这条命令不会启动模型。
 
 ```bash
 sc2-eval subagent --spec "$SPEC" --objective "$OBJECTIVE" \
@@ -390,15 +390,60 @@ with Host() as host, Journal(Path("runs/local/messages.jsonl")) as log:
 
 [隔离模块](src/sc2_llm_eval/isolation.py)检查工具隔离、模型、指令来源和推理强度。玩家只拿到 `turn` 工具。主控核对会话和回合，记录任务、工具调用、返回值和可见回复。日志中的每条记录都包含上一条的摘要。
 
-目录分开不等于进程隔离。正式评测应让主控独占地图、私有日志和回放，并确认宿主落实了工具权限。独立对照组使用新 Host。跨地图保留经验时可复用 Host，每次启动环境时换新的交互目录。
+目录分开不等于进程隔离。正式评测应让主控独占地图、私有日志和回放，并确认宿主落实了工具权限。独立对照组使用新 Host。一次启动可以用 `--schedule` 连打多关，共用一个交互目录。分次启动时各用新的交互目录，复用 Host 可以保留经验。
 
 </details>
 
-### 连打多局
+## 连打多局和多关卡
 
-两种方式都可以追加 `--games 3 --seed 10 --seed-step 13`，依次使用种子 10、23、36。一次支持 1 到 5 局，默认种子和增量都是 1。API 多局必须用 `session`，预算和调用次数由整场会话共享。子 Agent 多局共用一个 `--box`，`--briefing` 可在每局首屏附加公开说明。
+**想指定每局打哪张图、用哪个随机种子，改一份 `schedule.json` 即可。** 首次使用可以把仓库根目录的 [schedule.example.json](schedule.example.json) 复制为 `schedule.json`。本地这份文件已加入 Git 忽略列表。
 
-如果要比较模型第一次看到关卡的表现，每次单独启动一局并清空玩家历史。连续对局允许沿用前几局经验，统计时要区分这两种设置。
+```json
+{
+  "levels": {
+    "A": {
+      "spec": "maps/dhls_18_enter_signal/dhls_18_enter_signal.sc2te.json",
+      "objective": "保护己方基地，摧毁敌方基地或消灭敌方守军。"
+    },
+    "B": {
+      "spec": "maps/wwjz_18_enter_signal/wwjz_18_enter_signal.sc2te.json",
+      "objective": "保护被围的己方基地，摧毁敌方基地或消灭围攻部队。"
+    }
+  },
+  "games": [
+    {"level": "A", "seed": 42},
+    {"level": "A", "seed": 87},
+    {"level": "B", "seed": 103},
+    {"level": "A", "seed": 42}
+  ]
+}
+```
+
+- `levels` 为每关取一个便于排表的名字。相对路径从赛程文件所在目录算起。若场景已有 `public_objective`，这里可以省略 `objective`。
+- `games` 从上到下每行一局。示例先打两局 A，再打 B，最后回到 A。要交换顺序就移动对应行，只打同一关就让每行都引用 A。
+- `seed` 是这一局创建 SC2 游戏时使用的整数，范围为 0 到 2,147,483,647，可以重复。它不设置模型采样，也不保证地图的出生位置会变化。示例首尾两局的地图和种子相同，第四局的玩家已经有前三局的经验。
+
+先离线核对整份赛程。用上文的「调虎离山」试跑时，还需要导出示例中的 B 关「围魏救赵」。已有自己的关卡时，直接修改 `levels` 并执行最后一行。
+
+```bash
+python ../StratagemDSL-MARL/tools/strat2sc2te.py \
+  ../StratagemDSL-RL/examples/stratagems/wwjz_18_enter_signal.strat \
+  --base-map ../StratagemDSL-RL/assets/base_maps/wwjz_te.SC2Map -o maps
+sc2-eval check --schedule schedule.json
+```
+
+检查输出按局列出场景、种子、目标、槽位、步数上限和地图哈希。确认后，按玩家类型选择一条命令。子 Agent 仍需上文的玩家端或宿主。
+
+```bash
+sc2-eval run --schedule schedule.json --out runs/api-series
+sc2-eval subagent --schedule schedule.json --out runs/local-series --box runs/series-public
+```
+
+同一份赛程共用一个玩家会话。每局重新启动环境，按当前关卡更新目标、槽位、步长、时限、地形和动作菜单。玩家只知道总局数、之前的公开对话和当前局面。关卡别名、文件路径、种子和后续目标保留在主控端。`--print-task` 只预览公共开场提示，各关的具体规则在该局首屏提供。
+
+API 使用 `session`，整份赛程共享 `--max-calls`（默认 50）和 `--budget`。长赛程要留意上下文和费用。需要相互独立的首次尝试时，分开启动并使用新会话。
+
+**只想在同一关按固定间隔换种子**，可以继续用 `--spec` 加 `--games 3 --seed 10 --seed-step 13`，依次使用 10、23、36。这种简写支持 1 到 5 局，默认种子和增量都是 1。用 `--schedule` 时局数由列表长度决定，不再传 `--spec`、`--games`、`--seed`、`--seed-step`、`--objective` 或 `--probe`。
 
 ## 复核结果
 
@@ -412,7 +457,7 @@ with Host() as host, Journal(Path("runs/local/messages.jsonl")) as log:
 | 原始观测和逐步动作 | 单局目录的 `episodes/*.zip`。中断可能留下 `.zip.partial`，不能当作完整对局 |
 | 在游戏中播放 | 开局时指定 `--native-replay` 才会保存 `.SC2Replay` |
 
-单局目录就是 `--out`，多局时每局放在 `--out` 下的 `1/`、`2/` 等子目录。以下示例复核一次已完成的单局 API 对战。
+用 `--spec` 打一局时，单局目录就是 `--out`。多局或使用 `--schedule` 时，记录按顺序放在 `1/`、`2/` 等子目录中。赛程明细保存在根目录的 `config.json` 里，复核时选取对应局的 `--spec`。以下示例复核一次已完成的单局 API 对战。
 
 ```bash
 GAME=runs/api

@@ -15,3 +15,5 @@ runs/
 *.zip
 *.jsonl
 *.log
+
+/schedule.json
