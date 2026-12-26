@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 from zipfile import BadZipFile
 
-from . import client, console
+from . import client, console, prompts
 from .audit import score
-from .files import digest, external, record, rules, summary
+from .files import digest, external, record, summary
 
 
 def parser():
@@ -24,16 +24,18 @@ def parser():
             a.add_argument("archive", type=Path)
             a.add_argument("--log", type=Path)
             continue
-        a.add_argument("--out", type=Path, required=True)
+        a.add_argument("--out", type=Path, help="New private directory for live games or probes")
+        a.add_argument(
+            "--print-task", action="store_true", help="Print player instructions offline"
+        )
         a.add_argument("--seed", type=int, default=1)
         a.add_argument("--native-replay", action="store_true")
         a.add_argument("--objective")
         a.add_argument("--games", type=int, choices=range(1, 6), default=1)
         a.add_argument("--seed-step", type=int, default=1)
         if name == "subagent":
-            a.add_argument("--print-task", action="store_true")
             a.add_argument("--briefing", default="", help="Additional public first-screen text")
-            a.add_argument("--box", type=Path, required=True)
+            a.add_argument("--box", type=Path, help="New public directory for live games")
             continue
         a.add_argument(
             "--context",
@@ -57,7 +59,7 @@ def parser():
     a = sub.add_parser("turn")
     a.add_argument("--box", type=Path, required=True)
     a.add_argument("tag", nargs="?")
-    a.add_argument("numbers", type=int, nargs="*")
+    a.add_argument("orders", nargs="*", help="Duration followed by U0=stop style orders")
     return p
 
 
@@ -66,26 +68,23 @@ def live(a, spec):
 
     if a.seed_step < 1 or not 0 <= a.seed <= a.seed + (a.games - 1) * a.seed_step < 2**31:
         raise ValueError("Invalid seed")
-    a.rules = rules(spec, a.objective)
+    a.rules = task(a, spec)
+    if not a.out:
+        raise ValueError("Set --out for a live game or probe")
     a.out = a.out.resolve()
     local = a.mode == "subagent"
     if local:
+        if not a.box:
+            raise ValueError("Set --box for a live subagent game")
         a.box = a.box.resolve()
         if a.out == a.box or a.out in a.box.parents or a.box in a.out.parents or a.box.exists():
             raise ValueError("Use separate new public and private directories")
     else:
-        if a.prior:
-            prior = a.prior.read_text(encoding="utf8").strip()
-            if len(prior) > 500:
-                raise ValueError("Prior exceeds 500 characters")
-            a.rules += "\nprior_experience\n" + prior
         if a.probe:
             if a.games != 1 or a.native_replay or a.context == "session":
                 raise ValueError("Use --probe with one recent-context API request only")
             a.max_calls = 1
-        a.context = a.context or ("session" if a.games > 1 else "recent")
-        if a.games > 1 and a.context != "session":
-            raise ValueError("Multiple games require --context session")
+        a.context = context(a)
         if not a.model or not a.base_url:
             raise ValueError("Provide a model and base URL")
         client.endpoint(a.base_url)
@@ -118,16 +117,17 @@ def live(a, spec):
             scenario=spec["stem"],
             mode=a.mode,
             seed=a.seed,
-            objective=a.rules,
+            objective=a.objective or spec.get("public_objective"),
+            prompt_version=prompts.VERSION,
             model=getattr(a, "model", None),
             native_replay=a.native_replay,
         ),
     )
+    payload = a.rules.encode("utf8")
+    (a.out / "task.txt").write_bytes(payload)
+    record(a.out / "task.json", dict(version=prompts.VERSION, sha256=digest(payload)))
     if local:
         a.box.mkdir(parents=True, mode=0o700)
-        payload = task(a, spec).encode("utf8")
-        (a.out / "task.txt").write_bytes(payload)
-        record(a.out / "task.json", dict(version="local-v1", sha256=digest(payload)))
         console.publish(a.box / "task", payload, exclusive=True)
         console.show(a.box, "waiting", "Waiting for first observation.")
     elif a.context == "recent":
@@ -144,8 +144,20 @@ def live(a, spec):
     return run_session(a, spec, run)
 
 
+def context(a):
+    value = a.context or ("session" if a.games > 1 else "recent")
+    if a.games > 1 and value != "session":
+        raise ValueError("Multiple games require --context session")
+    return value
+
+
 def task(a, spec):
-    return console.task_text(spec, a.games, a.objective or spec.get("public_objective"))
+    if a.mode == "subagent":
+        return prompts.task_text(spec, a.games, a.objective)
+    prior = a.prior.read_text(encoding="utf8").strip() if a.prior else ""
+    if len(prior) > 500:
+        raise ValueError("Prior exceeds 500 characters")
+    return prompts.api_task(spec, a.games, a.objective, context(a), prior)
 
 
 def run_session(a, spec, run):
@@ -198,7 +210,7 @@ def main():
     a = p.parse_args()
     try:
         if a.mode == "turn":
-            print(console.turn(a.box, a.tag, a.numbers))
+            print(console.turn(a.box, a.tag, console.parse_orders(a.orders)))
             return
         spec, _ = external(a.spec)
         if getattr(a, "print_task", False):

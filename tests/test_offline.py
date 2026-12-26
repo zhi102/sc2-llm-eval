@@ -74,7 +74,7 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             spans(["0", "01"])
 
-    def test_local_screen(self):
+    def test_legacy_screen(self):
         text = console.screen(board(), [], "objective", {})
         self.assertNotIn("private", text)
         self.assertIn("attack_move_group_0", text)
@@ -128,7 +128,7 @@ class Tests(unittest.TestCase):
         messages = request.call_args.args[0]["messages"]
         self.assertIn("Rejected", messages[3]["content"])
         self.assertIn("Game 1 failure", messages[-1]["content"])
-        self.assertIn(console.screen(board(), [], "", {}), messages[-1]["content"])
+        self.assertIn(console.screen(board()), messages[-1]["content"])
         self.assertNotIn("private", str(messages))
         lines = (self.root / "messages.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(line) for line in lines[:-1]], messages)

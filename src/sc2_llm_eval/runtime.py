@@ -52,6 +52,9 @@ def run(args, spec, player):
         seed=args.seed,
         capture_dir=args.out / "episodes",
         termination=spec["env"].get("termination", "intent"),
+        # Some bridge releases only read these options from constructor arguments.
+        ability_actions=spec["env"].get("ability_actions", []),
+        force_actions=spec["env"].get("force_actions", True),
         install_map=False,
         plan_tracking="off",
         reward_tuple=False,

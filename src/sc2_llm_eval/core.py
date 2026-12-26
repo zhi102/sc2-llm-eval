@@ -8,7 +8,7 @@ def choose(reply, menus, max_duration=12):
         raise ValueError("Expected actions and duration")
     actions, duration = reply["actions"], reply["duration"]
     if type(duration) is not int or not 1 <= duration <= max_duration:
-        raise ValueError("Invalid duration")
+        raise ValueError(f"duration must be an integer from 1 to {max_duration}")
     if type(actions) is not list or len(actions) != len(menus):
         raise ValueError(f"Expected {len(menus)} actions")
     for i, (action, menu) in enumerate(zip(actions, menus)):

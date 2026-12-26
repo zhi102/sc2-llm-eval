@@ -39,6 +39,11 @@ def external(path):
         or any(type(v) is not int or v < 1 for v in (env["limit"], env.get("step_mul", 8)))
     ):
         raise ValueError("Use an ordinary SC2TE map with intent, army or combat_win termination")
+    if type(env.get("force_actions", True)) is not bool:
+        raise ValueError("env.force_actions must be a boolean")
+    abilities = env.get("ability_actions", [])
+    if not isinstance(abilities, list) or not all(isinstance(a, (str, dict)) for a in abilities):
+        raise ValueError("env.ability_actions must be a list of skill names or objects")
     if env.get("termination", "intent") == "intent" and not spec.get("intent", {}).get("success"):
         raise ValueError("Missing intent success condition")
     summary(spec)
@@ -77,18 +82,4 @@ def summary(spec):
         limit=spec["env"]["limit"],
         step_mul=spec["env"].get("step_mul", 8),
         map_sha256=spec["map"]["sha256"],
-    )
-
-
-def rules(spec, objective):
-    objective = objective or spec.get("public_objective")
-    if not isinstance(objective, str) or not objective.strip():
-        raise ValueError("Set --objective to the public objective")
-    s = summary(spec)
-    return (
-        f"{objective} Limit {s['limit']} steps, {s['step_mul']} game loops per step. "
-        f"Choose one legal action ID for each of the {s['slots']} slots in order. "
-        "Inactive slots use 0. Duration 1 to 12 steps, interrupted on public events. "
-        "Terrain rows y:x-ranges, east +x, north +y. attack_unit_N targets enemy N. "
-        "attack_move_group_N uses the environment group center, possibly outside sight."
     )

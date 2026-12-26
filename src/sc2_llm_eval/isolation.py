@@ -14,7 +14,7 @@ from . import console
 tool = dict(
     type="function",
     name="turn",
-    description="读取局面传空字符串，查地形传 map，下令传回合标识、持续步数和动作编号，空格分隔。",
+    description="line 传空字符串读局面，传 map 查地形。下令传回合标识、持续步数、U编号=动作名，各组用空格分隔。",
     inputSchema={
         "type": "object",
         "properties": {"line": {"type": "string"}},
@@ -139,7 +139,7 @@ class Gate:
         if not isinstance(args, dict) or set(args) != {"line"}:
             raise ValueError
         s = args["line"]
-        if not isinstance(s, str) or len(s) > 512:
+        if not isinstance(s, str) or len(s) > 4096:
             raise ValueError
         tag = None
         nums = []
@@ -148,13 +148,11 @@ class Gate:
                 raise ValueError
             return console.turn(self.box, "map", [])
         if s:
-            if not re.fullmatch(r"[1-9][0-9]*\.[0-9]{1,5}\.[0-9]{1,4}(?: [0-9]{1,5}){2,100}", s):
+            tag, *values = s.split(" ")
+            if self.active != tag or not values:
                 raise ValueError
-            tag, *values = s.split()
-            if self.active != tag:
-                raise ValueError
+            nums = console.parse_orders(values)
             self.active = None
-            nums = list(map(int, values))
         answer = console.turn(self.box, tag, nums, wait=25)
         ident = answer.split(" ", 1)[0]
         if ident == "end":
@@ -207,7 +205,7 @@ def run_turn(host, box, prompt, log):
             try:
                 ans = gate.invoke(p)
             except ValueError:
-                ans = "Rejected. Read the current turn again with an empty string."
+                ans = "Rejected. 传空字符串重读，再用当前标识、持续步数和 U编号=动作名 逐组下令。"
             except PermissionError:
                 if not gate.done:
                     raise

@@ -3,9 +3,9 @@ import os
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import console, core, protocol
+from . import console, protocol
 from .files import record
-from .terrain import spans
+from .terrain import describe
 
 KEY = "GMZZ_API_KEY"
 
@@ -75,31 +75,28 @@ class Player:
 
     def decide(self, obs, terrain):
         board = obs["board"]
-        roster = self.history[0]["board"]["own"] if self.history else board["own"]
         recent = []
         for row, next_row in zip(self.history[-3:], (self.history[-3:] + [obs])[1:]):
             recent.append(
                 dict(
                     t=row["t"],
-                    actions=row["command"]["actions"],
+                    actions=protocol.orders(row["board"], row["command"]["actions"]),
                     duration_actual=next_row["t"] - row["t"],
                     note=row["command"]["intra_episode_note"],
                 )
             )
-        public = dict(
-            t=obs["t"],
-            own_units=protocol.unit_menu(board, roster),
-            visible_enemies=board["visible_enemies"],
-            recent_history=recent,
+        text = (
+            describe(terrain)
+            + "\n[recent_history]\n"
+            + protocol.compact(recent)
+            + f"\nt={obs['t']}\n"
+            + console.screen(board)
         )
-        instruction = (
-            self.rules
-            + " Return only JSON with actions, duration and intra_episode_note (1-100 characters)."
-        )
+        correction = ""
         for attempt in range(3):
             messages = [
-                dict(role="system", content=instruction),
-                dict(role="user", content=spans(terrain) + "\n" + protocol.compact(public)),
+                dict(role="system", content=self.rules),
+                dict(role="user", content=text + correction),
             ]
             raw = self.request(
                 {
@@ -114,10 +111,10 @@ class Player:
                     raise ValueError("Expected JSON object")
                 note = reply.pop("intra_episode_note", None)
                 if not isinstance(note, str) or not note.strip() or len(note) > 100:
-                    raise ValueError("Invalid note")
-                core.choose(reply, board["available"])
+                    raise ValueError("intra_episode_note 需要 1 到 100 个字符的非空备忘。")
+                reply = protocol.command(reply, board)
             except (ValueError, TypeError) as exc:
-                public["correction"] = str(exc)
+                correction = f"\nRejected ({exc}). Time unchanged."
                 record(
                     self.folder / "rejected.jsonl",
                     dict(t=obs["t"], attempt=attempt, reason=str(exc)),
@@ -138,13 +135,7 @@ class SessionPlayer(Player):
         super().__init__(args, folder)
         self.log = folder / "messages.jsonl"
         self.messages = []
-        self.append("system", args.rules + f"""
-同一会话连续打 {args.games} 局，可沿用自己的对局经验。地形在每局首屏给出。
-own 为己方，enemy 为可见敌军。单位按编号、类型、坐标、生命百分比显示。离开视野不代表死亡。
-legal 等号左边是单位编号，右边是动作编号，动作含义见首屏和后续更新。
-noop 不下新指令，stop 停止，move_to 前往给定坐标。每次只返回一个 JSON 对象。
-actions 按单位编号从 0 开始依次填写合法动作编号，阵亡填 0。duration 为 1 到 12 的整数，局面变化可提前交回控制。
-Rejected 表示时间未推进，请重交整组。""")
+        self.append("system", self.rules)
 
     def append(self, role, content):
         message = dict(role=role, content=content)
@@ -155,15 +146,14 @@ Rejected 表示时间未推进，请重交整组。""")
         self.folder = folder
         self.game = game
         self.history = []
-        self.base = {}
         self.summary = previous
 
     def decide(self, obs, terrain):
         board = obs["board"]
-        text = console.screen(board, self.history, "", self.base)
+        text = console.screen(board)
         prefix = ""
         if not self.history:
-            prefix = self.summary + "terrain\n" + spans(terrain) + "\n"
+            prefix = self.summary + describe(terrain) + "\n"
         self.append("user", f"{prefix}Game {self.game} t={obs['t']}\n{text}")
         for attempt in range(3):
             body = dict(model=self.args.model, messages=self.messages.copy())
@@ -171,11 +161,13 @@ Rejected 表示时间未推进，请重交整组。""")
             raw = self.request(body)
             self.append("assistant", raw)
             try:
-                cmd = json.loads(raw)
-                core.choose(cmd, board["available"])
+                cmd = protocol.command(json.loads(raw), board)
             except (TypeError, ValueError) as exc:
-                record(self.folder / "rejected.jsonl",
-                       dict(t=obs["t"], attempt=attempt, reason=str(exc)), "a")
+                record(
+                    self.folder / "rejected.jsonl",
+                    dict(t=obs["t"], attempt=attempt, reason=str(exc)),
+                    "a",
+                )
                 if attempt < 2:
                     self.append("user", f"Rejected ({exc}). Time unchanged.")
                 continue

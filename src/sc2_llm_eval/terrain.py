@@ -28,3 +28,8 @@ def spans(terrain):
             lines.append(span(start, y) + ":" + ",".join(cells))
         y += 1
     return "\n".join(lines)
+
+
+def describe(terrain):
+    rows = spans(terrain)
+    return f"[terrain] width={len(terrain[0])} height={len(terrain)}  y:x\n{rows}"
