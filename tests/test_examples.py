@@ -15,7 +15,9 @@ from sc2_llm_eval import cli, console, protocol, runtime
 
 class Examples(unittest.TestCase):
     def setUp(self):
-        self.readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
+        repo = Path(__file__).resolve().parents[1]
+        self.readme = (repo / "README.md").read_text(encoding="utf8")
+        self.snapshots = (repo / "docs/prompt-snapshots.md").read_text(encoding="utf8")
         self.spec = dict(
             env=dict(limit=200, step_mul=8, ability_actions=["depot_lower", "depot_raise"]),
             sizes=dict(n_agents=7),
@@ -25,7 +27,7 @@ class Examples(unittest.TestCase):
     def test_opening_prompts_match_cli(self):
         local, recent, session, historical = re.findall(
             r"```text\n(.*?)\n```",
-            self.readme.split("## 模型的开场提示\n")[1].split("\n## ")[0],
+            self.snapshots,
             re.S,
         )
         self.assertIn("同一会话连续打 5 局", historical)
@@ -38,8 +40,25 @@ class Examples(unittest.TestCase):
             args = cli.parser().parse_args([*mode, "--print-task", "--spec", "example.sc2te.json"])
             self.assertEqual(cli.task(args, self.spec), system)
 
+    def test_translations_preserve_command_examples(self):
+        self.assertIn("(docs/prompt-snapshots.md)", self.readme)
+        section = self.readme.split("## Opening prompts\n")[1].split("\n## ")[0]
+        english = re.findall(r"```text\n(.*?)\n```", section, re.S)
+        original = re.findall(r"```text\n(.*?)\n```", self.snapshots, re.S)
+        self.assertEqual(len(english), len(original))
+        for blocks in (english, original):
+            self.assertIn("1.0.0 1 U0,U1,U2,U3,U4,U5,U6=stop", blocks[0].splitlines())
+        for index in (1, 2):
+            reply = json.loads(english[index].splitlines()[-1])
+            expected = json.loads(original[index].splitlines()[-1])
+            if index == 1:
+                note = reply.pop("intra_episode_note")
+                self.assertTrue(note.strip() and len(note) <= 100)
+                expected.pop("intra_episode_note")
+            self.assertEqual(reply, expected)
+
     def test_documented_orders_agree(self):
-        case = self.readme.split("## 一轮决策\n")[1].split("### 哪些指令")[0]
+        case = self.readme.split("## One decision\n")[1].split("### Valid orders")[0]
         line = re.search(r"```text\n(3\.9\.0 12 .*)\n```", case).group(1)
         api = json.loads(re.search(r"```json\n(.*)\n```", case).group(1))
         tick, *parts = line.split()
