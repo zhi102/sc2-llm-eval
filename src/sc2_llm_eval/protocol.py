@@ -5,6 +5,7 @@ import re
 from collections import Counter
 
 from .core import choose
+from .language import DEFAULT, text
 
 # Tokens can cross the isolated turn tool as one argument. No paths or whitespace.
 _LABEL = r"[A-Za-z0-9_.,:()+-]+"
@@ -45,37 +46,71 @@ def orders(board, actions):
     return [",".join(slots) + "=" + name for name, slots in groups.items()]
 
 
-def _resolve(board, groups):
+def _resolve(board, groups, language):
     names = labels(board)
     menus = {f"U{i}": {names[a]: a for a in row} for i, row in enumerate(board["available"])}
     assigned = {}
     for group in groups:
         if not isinstance(group, str) or not ORDER.fullmatch(group):
-            raise ValueError("每组按 U编号=动作名 填写。多个单位用逗号连接，组内无空格。")
+            raise ValueError(
+                text(
+                    language,
+                    "Use U<number>=<action>. Join slots with commas and no spaces.",
+                    "每组按 U编号=动作名 填写。多个单位用逗号连接，组内无空格。",
+                )
+            )
         units, action = group.split("=")
         for unit in units.split(","):
             if unit not in menus:
-                raise ValueError(f"没有己方槽位 {unit}，请使用 legal 左侧的编号。")
+                raise ValueError(
+                    text(
+                        language,
+                        f"Unknown friendly slot {unit}. Use a slot on the left of [legal].",
+                        f"没有己方槽位 {unit}，请使用 legal 左侧的编号。",
+                    )
+                )
             if unit in assigned:
-                raise ValueError(f"{unit} 重复下令，每个 U 只能出现一次。")
+                raise ValueError(
+                    text(
+                        language,
+                        f"Duplicate order for {unit}. Include each slot once.",
+                        f"{unit} 重复下令，每个 U 只能出现一次。",
+                    )
+                )
             if action not in menus[unit]:
                 legal = " ".join(menus[unit])
-                raise ValueError(f"{unit} 不能执行 {action}，本轮可选 {legal}")
+                raise ValueError(
+                    text(
+                        language,
+                        f"{unit} cannot use {action}. Choose from {legal}",
+                        f"{unit} 不能执行 {action}，本轮可选 {legal}",
+                    )
+                )
             assigned[unit] = menus[unit][action]
     missing = [unit for unit in menus if unit not in assigned]
     if missing:
-        raise ValueError("缺少指令 " + ",".join(missing))
+        raise ValueError(text(language, "Missing orders for ", "缺少指令 ") + ",".join(missing))
     return [assigned[unit] for unit in menus]
 
 
-def command(reply, board):
+def command(reply, board, language=DEFAULT):
     """Accept named orders or legacy integer arrays. Store only canonical numeric commands."""
     if type(reply) is not dict or set(reply) != {"actions", "duration"}:
-        raise ValueError("指令只应包含 actions 和 duration。")
+        raise ValueError(
+            text(
+                language, "Return only actions and duration.", "指令只应包含 actions 和 duration。"
+            )
+        )
     actions = reply["actions"]
     if not isinstance(actions, list):
-        raise ValueError("actions 应为指令字符串数组。")
+        raise ValueError(
+            text(
+                language,
+                "actions must be an array of order strings.",
+                "actions 应为指令字符串数组。",
+            )
+        )
     if not actions or any(isinstance(a, str) for a in actions):
-        reply = dict(reply, actions=_resolve(board, actions))
-    choose(reply, board["available"])
+        reply = dict(reply, actions=_resolve(board, actions, language))
+    choose(reply, board["available"], language=language)
     return reply

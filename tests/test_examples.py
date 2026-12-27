@@ -25,27 +25,35 @@ class Examples(unittest.TestCase):
         )
 
     def test_opening_prompts_match_cli(self):
-        local, recent, session, historical = re.findall(
-            r"```text\n(.*?)\n```",
-            self.snapshots,
-            re.S,
+        self.assertIn("(docs/prompt-snapshots.md)", self.readme)
+        english = self.readme.split("## Opening prompts\n")[1].split("\n## ")[0]
+        en_goal = (
+            "Eliminate all enemy mobile units and keep at least one friendly Marine alive.\n"
+            "You do not need to destroy enemy buildings."
         )
-        self.assertIn("同一会话连续打 5 局", historical)
-        rules = local.split("\n\n操作 turn 工具")[0]
-        for mode, system in [
-            (["subagent"], local),
-            (["run"], rules + "\n\n" + recent),
-            (["run", "--context", "session"], rules + "\n\n" + session),
-        ]:
-            args = cli.parser().parse_args([*mode, "--print-task", "--spec", "example.sc2te.json"])
-            self.assertEqual(cli.task(args, self.spec), system)
+        for flags, source, heading, objective in (
+            ([], english, "Using the turn tool", en_goal),
+            (["--language", "zh"], self.snapshots, "操作 turn 工具", self.spec["public_objective"]),
+        ):
+            local, recent, session, historical = re.findall(r"```text\n(.*?)\n```", source, re.S)
+            self.assertIn("同一会话连续打 5 局" if flags else "Play 5 games", historical)
+            rules, _ = local.split("\n\n" + heading)
+            for mode, system in [
+                (["subagent"], local),
+                (["run"], rules + "\n\n" + recent),
+                (["run", "--context", "session"], rules + "\n\n" + session),
+            ]:
+                with self.subTest(mode=mode, flags=flags):
+                    args = cli.parser().parse_args(
+                        [*mode, *flags, "--print-task", "--spec", "example.sc2te.json"]
+                    )
+                    spec = dict(self.spec, public_objective=objective)
+                    self.assertEqual(cli.task(args, spec), system)
 
     def test_translations_preserve_command_examples(self):
-        self.assertIn("(docs/prompt-snapshots.md)", self.readme)
         section = self.readme.split("## Opening prompts\n")[1].split("\n## ")[0]
         english = re.findall(r"```text\n(.*?)\n```", section, re.S)
         original = re.findall(r"```text\n(.*?)\n```", self.snapshots, re.S)
-        self.assertEqual(len(english), len(original))
         for blocks in (english, original):
             self.assertIn("1.0.0 1 U0,U1,U2,U3,U4,U5,U6=stop", blocks[0].splitlines())
         for index in (1, 2):

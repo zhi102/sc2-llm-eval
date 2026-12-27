@@ -3,7 +3,7 @@ import os
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import console, protocol
+from . import console, language, protocol
 from .files import record
 from .terrain import describe
 
@@ -32,6 +32,7 @@ def endpoint(base):
 class Player:
     def __init__(self, args, folder):
         self.args = args
+        self.language = getattr(args, "language", None) or language.DEFAULT
         self.folder = folder
         self.calls = 0
         self.spent = 0.0
@@ -108,13 +109,23 @@ class Player:
             try:
                 reply = json.loads(raw)
                 if type(reply) is not dict:
-                    raise ValueError("Expected JSON object")
+                    raise ValueError(
+                        language.text(
+                            self.language, "Expected JSON object", "请返回一个 JSON 对象。"
+                        )
+                    )
                 note = reply.pop("intra_episode_note", None)
                 if not isinstance(note, str) or not note.strip() or len(note) > 100:
-                    raise ValueError("intra_episode_note 需要 1 到 100 个字符的非空备忘。")
-                reply = protocol.command(reply, board)
+                    raise ValueError(
+                        language.text(
+                            self.language,
+                            "intra_episode_note must contain 1 to 100 characters and cannot be blank.",
+                            "intra_episode_note 需要 1 到 100 个字符的非空备忘。",
+                        )
+                    )
+                reply = protocol.command(reply, board, self.language)
             except (ValueError, TypeError) as exc:
-                correction = f"\nRejected ({exc}). Time unchanged."
+                correction = "\n" + language.rejected(self.language, exc)
                 record(
                     self.folder / "rejected.jsonl",
                     dict(t=obs["t"], attempt=attempt, reason=str(exc)),
@@ -154,14 +165,15 @@ class SessionPlayer(Player):
         prefix = ""
         if not self.history:
             prefix = self.summary + describe(terrain) + "\n"
-        self.append("user", f"{prefix}Game {self.game} t={obs['t']}\n{text}")
+        label = language.text(self.language, f"Game {self.game}", f"第 {self.game} 局")
+        self.append("user", f"{prefix}{label} t={obs['t']}\n{text}")
         for attempt in range(3):
             body = dict(model=self.args.model, messages=self.messages.copy())
             body[getattr(self.args, "token_field", "max_tokens")] = self.args.max_tokens
             raw = self.request(body)
             self.append("assistant", raw)
             try:
-                cmd = protocol.command(json.loads(raw), board)
+                cmd = protocol.command(json.loads(raw), board, self.language)
             except (TypeError, ValueError) as exc:
                 record(
                     self.folder / "rejected.jsonl",
@@ -169,7 +181,7 @@ class SessionPlayer(Player):
                     "a",
                 )
                 if attempt < 2:
-                    self.append("user", f"Rejected ({exc}). Time unchanged.")
+                    self.append("user", language.rejected(self.language, exc))
                 continue
             item = dict(**obs, command=cmd)
             self.history.append(item)

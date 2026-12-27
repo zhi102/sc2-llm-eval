@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .files import external, summary
+from .language import DEFAULT, objective_text, validate
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class Game:
     path: Path
     spec: dict
     objective: str
+    language: str = DEFAULT
 
     def describe(self, number):
         return dict(
@@ -22,6 +24,7 @@ class Game:
             seed=self.seed,
             spec=str(self.path),
             objective=self.objective,
+            language=self.language,
             **summary(self.spec),
         )
 
@@ -41,11 +44,14 @@ def _unique(pairs):
     return obj
 
 
-def load(path):
+def load(path, language=None):
     path = Path(path).resolve()
     raw = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=_unique)
-    if not isinstance(raw, dict) or set(raw) != {"levels", "games"}:
-        raise ValueError("Expected a schedule with levels and games")
+    required = {"levels", "games"}
+    if not isinstance(raw, dict) or not required <= set(raw) <= required | {"language"}:
+        raise ValueError("Expected levels, games and an optional language")
+    configured = validate(raw.get("language", DEFAULT))
+    language = configured if language is None else validate(language)
     levels, games = raw["levels"], raw["games"]
     if not isinstance(levels, dict) or not levels or not isinstance(games, list) or not games:
         raise ValueError("Expected a nonempty levels object and a nonempty games array")
@@ -66,9 +72,13 @@ def load(path):
         except (KeyError, ValueError, OSError, TypeError, AttributeError) as exc:
             raise ValueError(f"Level {name!r} ({source}): {exc}") from exc
         objective = level.get("objective", spec.get("public_objective"))
-        if not isinstance(objective, str) or not objective.strip():
-            raise ValueError(f"Level {name!r} needs objective or spec.public_objective")
-        resolved[name] = source, spec, objective
+        try:
+            goal = objective_text(objective, language)
+        except ValueError as exc:
+            raise ValueError(
+                f"Level {name!r} needs objective or spec.public_objective: {exc}"
+            ) from exc
+        resolved[name] = source, spec, goal
 
     result = []
     for i, row in enumerate(games, 1):
@@ -79,7 +89,7 @@ def load(path):
             raise ValueError(f"Game {i} refers to unknown level {name!r}")
         if type(seed) is not int or not 0 <= seed < 2**31:
             raise ValueError(f"Game {i} seed must be an integer from 0 to {2**31 - 1}")
-        result.append(Game(name, seed, *resolved[name]))
+        result.append(Game(name, seed, *resolved[name], language=language))
     return result
 
 

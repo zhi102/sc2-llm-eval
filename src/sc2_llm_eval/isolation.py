@@ -9,12 +9,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import console
+from . import console, language
 
 tool = dict(
     type="function",
     name="turn",
-    description="line 传空字符串读局面，传 map 查地形。下令传回合标识、持续步数、U编号=动作名，各组用空格分隔。",
+    description=(
+        "Pass an empty line to read the board or map to read terrain. To give orders, "
+        "separate the turn ID, duration and U<number>=<action> groups with spaces."
+    ),
     inputSchema={
         "type": "object",
         "properties": {"line": {"type": "string"}},
@@ -68,15 +71,27 @@ class Host:
                     raise RuntimeError(r["error"])
                 return r["result"]
 
-    def start(self, model):
+    def start(self, model, *, box=None):
+        self.language = language.DEFAULT if box is None else console.box_language(box)
+        description = language.text(
+            self.language,
+            tool["description"],
+            "line 传空字符串读局面，传 map 查地形。下令传回合标识、持续步数、U编号=动作名，各组用空格分隔。",
+        )
         self.params = dict(
             config={"model_reasoning_effort": "medium"},
-            baseInstructions="你是一个游戏玩家。",
-            developerInstructions="只用 turn 工具，每次读完局面再决定下一步。",
+            baseInstructions=language.text(
+                self.language, "You are a game player.", "你是一个游戏玩家。"
+            ),
+            developerInstructions=language.text(
+                self.language,
+                "Use only the turn tool. Read the current board before deciding each move.",
+                "只用 turn 工具，每次读完局面再决定下一步。",
+            ),
             model=model,
             ephemeral=True,
             isolatedDynamicTools=True,
-            dynamicTools=[tool],
+            dynamicTools=[dict(tool, description=description)],
             environments=[],
             cwd=self.workspace.name,
             allowProviderModelFallback=False,
@@ -190,6 +205,9 @@ class Journal:
 
 def run_turn(host, box, prompt, log):
     """Broker a single task until the environment publishes end and the host completes."""
+    lang = console.box_language(box)
+    if (box / "language").exists() and host.language != lang:
+        raise ValueError("Player language differs from the box. Start a new Host with box=box.")
     request = dict(
         threadId=host.tid, input=[dict(type="text", text=prompt)], effort="medium", environments=[]
     )
@@ -205,7 +223,12 @@ def run_turn(host, box, prompt, log):
             try:
                 ans = gate.invoke(p)
             except ValueError:
-                ans = "Rejected. 传空字符串重读，再用当前标识、持续步数和 U编号=动作名 逐组下令。"
+                ans = language.text(
+                    lang,
+                    "Rejected. Send an empty string to read the board, then use the current "
+                    "turn ID, duration and U<number>=<action> groups.",
+                    "Rejected. 传空字符串重读，再用当前标识、持续步数和 U编号=动作名 逐组下令。",
+                )
             except PermissionError:
                 if not gate.done:
                     raise

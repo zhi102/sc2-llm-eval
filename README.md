@@ -135,7 +135,9 @@ The static grid omits moving units, changes to gates, live paths and enemy scrip
 
 ## Opening prompts
 
-These are English translations of the instructions for *Close the Gate*, with seven slots, one game and no extra guidance. The built-in instructions are in Chinese. The runner passes your objective through in the language you supply. See the [verbatim prompts](docs/prompt-snapshots.md) or use [`--print-task`](#quick-start) to inspect the exact wording for your scenario.
+**English is the default.** Add `--language zh` to `run` or `subagent` for the [Chinese prompts](docs/prompt-snapshots.md). Use `--language en` to override a Chinese schedule. Both modes use the same action names, turn IDs and JSON fields in either language.
+
+The first three examples below are the actual English instructions for *Close the Gate* with seven slots, one game and no extra guidance. Use [`--print-task`](#quick-start) to check the prompt for your own scenario without calling a model.
 
 <details>
 <summary>Full subagent task (named-v2)</summary>
@@ -161,8 +163,8 @@ Include every U exactly once as U<number>=<action>. Join units sharing an order
 with commas. Do not use spaces inside a group.
 Use noop for inactive slots. noop issues no new order. stop actively stops a unit.
 Copy move_to and attack_to coordinates from the menu. attack_E0 targets enemy E0.
-G marks an enemy group. attack_move_G0 targets its center, which may be out of sight.
-G0 and E0 use independent IDs.
+G marks an enemy group. attack_move_G0 orders an attack-move to its center.
+The center may be out of sight. G0 and E0 use independent IDs.
 lower lets ground units through a Supply Depot. raise blocks ground units on both sides.
 Infer the Depot state from the menu. The path may take time to change.
 Choose an integer duration from 1 to 12. The full set of orders repeats each step.
@@ -212,7 +214,7 @@ Example if every slot can stop
 </details>
 
 <details>
-<summary>Historical five-game prompt (local-v1)</summary>
+<summary>English translation of the historical five-game prompt (local-v1)</summary>
 
 The recorded step 9 came from a five-game session with numeric orders. To reconstruct those screens, use `console.screen(board, history, summary, base)`. Live games use `console.screen(board)`. Parsers for the old screens or API observation JSON need to handle the current text format.
 
@@ -289,6 +291,14 @@ sc2-eval run --spec "$SPEC" --objective "$OBJECTIVE" --print-task
 For the sample export, look for `slots=13`, `enemies=11`, `termination=intent`, `limit=329` and `step_mul=8`. The check verifies the map hash and basic configuration. Spawn behavior, abilities, triggers and the end of the game still need a live test.
 
 Both `--print-task` commands work offline and leave no run directory. Add `--games` to preview repeated games, or `--context` and `--prior` for the API settings you intend to use. To start playing, [choose a player](#choose-a-player).
+
+### Choose a prompt language
+
+Use `--language en` (default) or `--language zh` on the command line. For a [schedule](#schedule-games-and-seeds), you can set `language` once at the top of the file. The command line takes precedence. The setting applies to the whole session, including the opening task, each game's briefing, tool instructions and order feedback.
+
+The runner accepts a plain string or an object with `en` and `zh` entries for the spec's `public_objective` and each scheduled level's `objective`. See the [bilingual example](schedule.example.json). With an object, the runner selects only the requested text and reports a missing translation before play. A plain string stays in its original language. This also applies to `--objective`, the `--prior` file and `--briefing`. Supply those in the language you want the model to read.
+
+For example, to preview a Chinese task for a spec with a Chinese `public_objective`, run `sc2-eval subagent --spec "$SPEC" --language zh --print-task`. For a bilingual schedule, use `sc2-eval check --schedule schedule.json --language zh` to inspect every selected objective privately.
 
 ## Create or change a scenario
 
@@ -447,12 +457,12 @@ from sc2_llm_eval.isolation import Host, Journal, run_turn
 
 box = Path("runs/public")
 with Host() as host, Journal(Path("runs/local/messages.jsonl")) as log:
-    host.start(os.environ["PLAYER_MODEL"])
+    host.start(os.environ["PLAYER_MODEL"], box=box)
     log("configuration", host.params)
     run_turn(host, box, (box / "task").read_text(encoding="utf8"), log)
 ```
 
-The [host adapter](src/sc2_llm_eval/isolation.py) checks tool isolation, the selected model, instruction sources and reasoning effort. The player gets only `turn`. The controller checks session and turn IDs and logs the task, tool calls, results and visible replies. Each journal entry includes the previous entry's digest.
+Passing `box=box` lets the host read the controller's language before it configures the `turn` tool. Start a new host if you change languages. The [host adapter](src/sc2_llm_eval/isolation.py) checks tool isolation, the selected model, instruction sources and reasoning effort. The player gets only `turn`. The controller checks session and turn IDs and logs the task, tool calls, results and visible replies. Each journal entry includes the previous entry's digest.
 
 Separate directories alone don't isolate processes. For a controlled evaluation, restrict private maps, logs and replays to the controller and verify that the host enforces tool permissions. Use a new `Host` for independent trials. A schedule uses one public directory. Separate launches need fresh directories, even when reusing a `Host` to keep the conversation.
 
@@ -460,10 +470,11 @@ Separate directories alone don't isolate processes. For a controlled evaluation,
 
 ## Schedule games and seeds
 
-To get started, copy [schedule.example.json](schedule.example.json) with `cp -n schedule.example.json schedule.json`. Git ignores the local copy. Put the scenario definitions in `levels` and edit `games` from top to bottom, one entry per game.
+To get started, copy [schedule.example.json](schedule.example.json) with `cp -n schedule.example.json schedule.json`. Git ignores the local copy. The template includes both English and Chinese objectives. This shorter example uses English strings only. Put the scenario definitions in `levels` and edit `games` from top to bottom, one entry per game.
 
 ```json
 {
+  "language": "en",
   "levels": {
     "A": {
       "spec": "maps/dhls_18_enter_signal/dhls_18_enter_signal.sc2te.json",
@@ -519,7 +530,7 @@ For one game with `--spec`, the game directory is `--out`. For multiple games or
 
 | What to inspect | Where to look |
 | --- | --- |
-| Configuration and instructions | Root `config.json`, `task.txt` and `task.json`, including the prompt version and SHA-256 digest |
+| Configuration and instructions | Root `config.json`, `task.txt` and `task.json`, including the selected language, prompt version and SHA-256 digest |
 | What the model saw and chose | Game directory's `terrain.json`, `decisions.jsonl` and, if needed, `rejected.jsonl` |
 | API calls and usage | Each game's `calls.jsonl` and the root `usage.json` |
 | Public conversation | Root `messages.jsonl` for API sessions or the journal you selected for the isolated host |

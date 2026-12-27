@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from zipfile import BadZipFile
 
-from . import client, console, prompts, schedule
+from . import client, console, language, prompts, schedule
 from .audit import score
 from .files import digest, external, record, summary
 
@@ -22,6 +22,12 @@ def parser():
         if name != "score":
             source.add_argument(
                 "--schedule", type=Path, help="Ordered JSON list of levels and seeds"
+            )
+            a.add_argument(
+                "--language",
+                "--lang",
+                choices=language.LANGUAGES,
+                help="Player instructions and objective language (overrides schedule, default en)",
             )
         if name == "check":
             continue
@@ -76,7 +82,8 @@ def prepare_schedule(a):
             raise ValueError(f"--schedule cannot be combined with --{field.replace('_', '-')}")
     if getattr(a, "context", None) == "recent":
         raise ValueError("--schedule requires --context session")
-    plan = schedule.load(a.schedule)
+    plan = schedule.load(a.schedule, a.language)
+    a.language = plan[0].language
     a.games = len(plan)
     if a.mode == "run":
         a.context = "session"
@@ -86,12 +93,16 @@ def prepare_schedule(a):
 def live(a, spec, plan=None):
     from .runtime import run
 
+    a.language = a.language or language.DEFAULT
     if plan is None:
         a.games = a.games or 1
         a.seed = 1 if a.seed is None else a.seed
         a.seed_step = 1 if a.seed_step is None else a.seed_step
         if a.seed_step < 1 or not 0 <= a.seed <= a.seed + (a.games - 1) * a.seed_step < 2**31:
             raise ValueError("Invalid seed")
+        a.objective = language.objective_text(
+            a.objective or spec.get("public_objective"), a.language
+        )
     a.rules = task(a, spec)
     if not a.out:
         raise ValueError("Set --out for a live game or probe")
@@ -137,6 +148,7 @@ def live(a, spec, plan=None):
         briefing=getattr(a, "briefing", None),
         mode=a.mode,
         prompt_version=prompts.VERSION,
+        language=a.language,
         model=getattr(a, "model", None),
         native_replay=a.native_replay,
     )
@@ -145,18 +157,26 @@ def live(a, spec, plan=None):
             seed=a.seed,
             seed_step=a.seed_step,
             scenario=spec["stem"],
-            objective=a.objective or spec.get("public_objective"),
+            objective=a.objective,
         )
     else:
         config["schedule"] = schedule.describe(plan)
     record(a.out / "config.json", config)
     payload = a.rules.encode("utf8")
     (a.out / "task.txt").write_bytes(payload)
-    record(a.out / "task.json", dict(version=prompts.VERSION, sha256=digest(payload)))
+    record(
+        a.out / "task.json",
+        dict(version=prompts.VERSION, language=a.language, sha256=digest(payload)),
+    )
     if local:
         a.box.mkdir(parents=True, mode=0o700)
+        console.publish(a.box / "language", a.language.encode("ascii"), exclusive=True)
         console.publish(a.box / "task", payload, exclusive=True)
-        console.show(a.box, "waiting", "Waiting for first observation.")
+        console.show(
+            a.box,
+            "waiting",
+            language.text(a.language, "Waiting for first observation.", "等待首个局面。"),
+        )
     elif a.context == "recent":
         player = client.Player(a, a.out)
         try:
@@ -180,15 +200,17 @@ def context(a):
 
 
 def task(a, spec):
+    lang = a.language or language.DEFAULT
     if a.mode == "subagent":
-        return prompts.task_text(spec, a.games or 1, a.objective)
+        return prompts.task_text(spec, a.games or 1, a.objective, lang)
     prior = a.prior.read_text(encoding="utf8").strip() if a.prior else ""
     if len(prior) > 500:
         raise ValueError("Prior exceeds 500 characters")
-    return prompts.api_task(spec, a.games or 1, a.objective, context(a), prior)
+    return prompts.api_task(spec, a.games or 1, a.objective, context(a), prior, lang)
 
 
 def run_session(a, spec, run, plan=None):
+    a.language = getattr(a, "language", None) or language.DEFAULT
     root = a.out
     local = a.mode == "subagent"
     player = None if local else client.SessionPlayer(a, root)
@@ -210,23 +232,26 @@ def run_session(a, spec, run, plan=None):
                 current.spec = entry.path
                 current.seed = entry.seed
                 current.objective = entry.objective
-                intro += prompts.briefing(current_spec, entry.objective, game, local)
+                intro += prompts.briefing(current_spec, entry.objective, game, local, a.language)
             if folder != root:
                 folder.mkdir()
             if local:
-                player = console.LocalPlayer(a.box, folder, game, intro + a.briefing)
+                player = console.LocalPlayer(a.box, folder, game, intro + a.briefing, a.language)
             else:
                 player.begin(folder, game, intro)
             result = run(current, current_spec, player)
             results.append(result)
-            line = f"Game {game} {result['outcome']} t={result['steps']}."
+            label = language.text(a.language, f"Game {game}", f"第 {game} 局")
+            line = f"{label} {result['outcome']} t={result['steps']}."
             previous = previous + line + " " if local else line + "\n"
         if local:
             console.show(a.box, "end", previous)
         return results[0] if a.games == 1 and plan is None else results
     except BaseException:
         if local:
-            console.show(a.box, "closed", "Session interrupted.")
+            console.show(
+                a.box, "closed", language.text(a.language, "Session interrupted.", "会话中断。")
+            )
         raise
     finally:
         if not local:
@@ -256,7 +281,9 @@ def main():
             if a.mode == "check":
                 print(
                     json.dumps(
-                        schedule.describe(schedule.load(a.schedule)), ensure_ascii=False, indent=2
+                        schedule.describe(schedule.load(a.schedule, a.language)),
+                        ensure_ascii=False,
+                        indent=2,
                     )
                 )
                 return
@@ -271,6 +298,11 @@ def main():
             result = score(a.archive, spec, a.log)
         elif a.mode == "check":
             result = summary(spec)
+            if spec.get("public_objective") is not None:
+                result["language"] = a.language or language.DEFAULT
+                result["objective"] = language.objective_text(
+                    spec["public_objective"], result["language"]
+                )
         else:
             result = live(a, spec, plan)
         print(json.dumps(result, ensure_ascii=False))

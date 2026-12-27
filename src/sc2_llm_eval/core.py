@@ -2,18 +2,36 @@
 
 import json
 
+from .language import DEFAULT, text
 
-def choose(reply, menus, max_duration=12):
+
+def choose(reply, menus, max_duration=12, *, language=DEFAULT):
     if type(reply) is not dict or set(reply) != {"actions", "duration"}:
-        raise ValueError("Expected actions and duration")
+        raise ValueError(
+            text(language, "Expected actions and duration", "指令只应包含 actions 和 duration。")
+        )
     actions, duration = reply["actions"], reply["duration"]
     if type(duration) is not int or not 1 <= duration <= max_duration:
-        raise ValueError(f"duration must be an integer from 1 to {max_duration}")
+        raise ValueError(
+            text(
+                language,
+                f"duration must be an integer from 1 to {max_duration}",
+                f"duration 必须是 1 到 {max_duration} 的整数。",
+            )
+        )
     if type(actions) is not list or len(actions) != len(menus):
-        raise ValueError(f"Expected {len(menus)} actions")
+        raise ValueError(
+            text(language, f"Expected {len(menus)} actions", f"需要 {len(menus)} 个动作。")
+        )
     for i, (action, menu) in enumerate(zip(actions, menus)):
         if type(action) is not int or action not in menu:
-            raise ValueError(f"Unit {i}: choose from {list(menu)}")
+            raise ValueError(
+                text(
+                    language,
+                    f"Unit {i}: choose from {list(menu)}",
+                    f"单位 {i} 只能选择 {list(menu)}",
+                )
+            )
     return tuple(actions), duration
 
 

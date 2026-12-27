@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import legacy, protocol
+from . import language, legacy, protocol
 from .observation import depot_state
 from .prompts import task_text as task_text
 from .terrain import describe
@@ -74,6 +74,13 @@ def parse_orders(parts):
     return [int(parts[0]), *parts[1:]]
 
 
+def box_language(box):
+    path = box / "language"
+    if not path.exists():
+        return language.DEFAULT
+    return language.validate(path.read_text(encoding="ascii").strip())
+
+
 def turn(box, tag, numbers, wait=10):
     def current():
         return json.loads((box / "screen").read_text())
@@ -99,15 +106,20 @@ def turn(box, tag, numbers, wait=10):
                 break
             time.sleep(0.05)
         if s["id"] == tag:
-            return "Submitted. Read the screen again."
+            return language.text(
+                box_language(box),
+                "Submitted. Read the screen again.",
+                "Submitted。请重新读取局面。",
+            )
     elif numbers:
         raise ValueError("Missing turn ID")
     return s["id"] + " " + s["text"]
 
 
 class LocalPlayer:
-    def __init__(self, box, folder, game, summary):
+    def __init__(self, box, folder, game, summary, lang=language.DEFAULT):
         self.box, self.folder, self.game, self.summary = box, folder, game, summary
+        self.language = language.validate(lang)
         self.calls = 0
 
     def decide(self, obs, terrain):
@@ -132,10 +144,14 @@ class LocalPlayer:
             try:
                 row = json.loads(path.read_text())
                 if type(row) is not list or not row:
-                    raise ValueError("Expected duration and actions")
-                cmd = protocol.command(dict(duration=row[0], actions=row[1:]), board)
+                    raise ValueError(
+                        language.text(
+                            self.language, "Expected duration and actions", "请提供持续步数和指令。"
+                        )
+                    )
+                cmd = protocol.command(dict(duration=row[0], actions=row[1:]), board, self.language)
             except ValueError as exc:
-                error = f"Rejected ({exc}). Time unchanged.\n"
+                error = language.rejected(self.language, exc) + "\n"
                 with (self.folder / "rejected.jsonl").open("a") as log:
                     print(json.dumps(dict(id=tag, reason=str(exc))), file=log)
                 attempt += 1
@@ -143,5 +159,9 @@ class LocalPlayer:
             item = dict(**obs, command=cmd)
             with (self.folder / "decisions.jsonl").open("a") as log:
                 print(protocol.compact(item), file=log)
-            show(self.box, "waiting", "Waiting for next observation.")
+            show(
+                self.box,
+                "waiting",
+                language.text(self.language, "Waiting for next observation.", "等待下一个局面。"),
+            )
             return cmd

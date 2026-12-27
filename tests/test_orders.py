@@ -57,8 +57,8 @@ class Orders(unittest.TestCase):
             (["U0=move_to(4,6)"], "U0.*move_to"),
             (["U0=attack_E1"], "U0.*attack_E0"),
             (["U0=19"], "U0"),
-            (["E0=stop"], "编号"),
-            (["U0=stop", 1], "编号"),
+            (["E0=stop"], "U<number>"),
+            (["U0=stop", 1], "U<number>"),
             (["U00=stop"], "U00"),
         ]
         for actions, message in cases:

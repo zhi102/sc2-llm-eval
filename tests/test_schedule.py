@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -63,7 +64,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual([(r["scenario"], r["seed"]) for r in plan], self.expected)
             for mode in ("run", "subagent"):
                 task = self.call(mode, "--print-task")
-                self.assertIn("4 局", task)
+                self.assertIn("4 games", task)
                 for private in ("守住基地", "清除守军", "private_a", "2147483647", ".sc2te.json"):
                     self.assertNotIn(private, task)
             run.assert_not_called()
@@ -72,9 +73,15 @@ class ScheduleTests(unittest.TestCase):
 
     def test_example_in_readme_matches_template(self):
         repo = Path(__file__).resolve().parents[1]
-        template = (repo / "schedule.example.json").read_text(encoding="utf8")
-        self.assertIn(template, (repo / "README.md").read_text(encoding="utf8"))
-        self.assertEqual([row["seed"] for row in json.loads(template)["games"]], [42, 87, 103, 42])
+        template = files.read(repo / "schedule.example.json")
+        readme = (repo / "README.md").read_text(encoding="utf8")
+        section = readme.split("## Schedule games and seeds\n")[1]
+        example = json.loads(re.search(r"```json\n(.*?)\n```", section, re.S).group(1))
+        for level in template["levels"].values():
+            self.assertEqual(set(level["objective"]), {"en", "zh"})
+            level["objective"] = level["objective"]["en"]
+        self.assertEqual(template, example)
+        self.assertEqual([row["seed"] for row in template["games"]], [42, 87, 103, 42])
 
     def test_single_and_long_schedules_keep_explicit_seeds_and_numbered_folders(self):
         for length in (1, 6):
@@ -149,7 +156,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertNotIn("private_", player.summary)
             if spec["stem"] == "b":
                 self.assertIn("清除守军", player.summary)
-                self.assertIn("11 步，每步 4 游戏帧", player.summary)
+                self.assertIn("11 steps of 4 game frames", player.summary)
                 self.assertIn("U0,U1=stop", player.summary)
                 self.assertIn("lower", player.summary)
             else:

@@ -1,7 +1,8 @@
 # Original player prompts
 
-These are the Chinese prompts behind the [English translations](../README.md#opening-prompts).
+Use `--language zh` to select these Chinese prompts. See the [default English prompts](../README.md#opening-prompts).
 The first three examples use the same seven-slot scenario, a single game and no extra guidance.
+Use a Chinese objective or supply both translations as in [the example schedule](../schedule.example.json).
 [Offline tests](../tests/test_examples.py) compare them with the CLI output.
 For a particular run, use its saved `task.txt` and check the first observation for any extra briefing.
 

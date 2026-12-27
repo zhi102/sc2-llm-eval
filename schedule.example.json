@@ -1,12 +1,19 @@
 {
+  "language": "en",
   "levels": {
     "A": {
       "spec": "maps/dhls_18_enter_signal/dhls_18_enter_signal.sc2te.json",
-      "objective": "Protect your base and either destroy the enemy base or eliminate its defenders."
+      "objective": {
+        "en": "Protect your base and either destroy the enemy base or eliminate its defenders.",
+        "zh": "保护己方基地，摧毁敌方基地或消灭敌方守军。"
+      }
     },
     "B": {
       "spec": "maps/wwjz_18_enter_signal/wwjz_18_enter_signal.sc2te.json",
-      "objective": "Protect your besieged base and either destroy the enemy base or eliminate the attackers."
+      "objective": {
+        "en": "Protect your besieged base and either destroy the enemy base or eliminate the attackers.",
+        "zh": "保护被围的己方基地，摧毁敌方基地或消灭围攻部队。"
+      }
     }
   },
   "games": [
